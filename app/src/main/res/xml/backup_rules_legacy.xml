@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and lower equivalent of backup_rules.xml. -->
+<full-backup-content>
+    <include domain="database" path="notepad.db" />
+        <include domain="database" path="notepad.db-wal" />
+        <include domain="database" path="notepad.db-shm" />
+    <include domain="file" path="assets" />
+    <include domain="file" path="audio" />
+    <include domain="sharedpref" path="notepad.xml" />
+    <include domain="sharedpref" path="audio_preferences.xml" />
+</full-backup-content>

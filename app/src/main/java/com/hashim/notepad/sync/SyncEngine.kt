@@ -1,0 +1,892 @@
+package com.hashim.notepad.sync
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.util.Log
+import com.hashim.notepad.data.NotePadRepository
+import com.hashim.notepad.data.InkHistoryStore
+import com.hashim.notepad.sync.SupabaseHttp.orThrow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+import java.time.Instant
+import java.time.format.DateTimeParseException
+
+/**
+ * Replication with recoverable ink revisions between local SQLite and encrypted Supabase storage.
+ *
+ * Every local write queues (table, row_id) in `outbox`. Pending changes are pushed first, mutable
+ * parents are pulled next, then immutable ink revisions are recovered with an ascending watermark.
+ * Content fields are encrypted with the user's key before leaving the device; the server stores ciphertext.
+ */
+fun interface SyncJsonTransport {
+    fun json(method: String, path: String, token: String?, body: String?, headers: Map<String, String>): HttpResponse
+}
+
+class SyncEngine(
+    private val context: Context,
+    private val repo: NotePadRepository,
+    private val auth: AuthManager,
+    private val key: () -> ByteArray?,
+    private val transport: SyncJsonTransport = SyncJsonTransport { method, path, token, body, headers ->
+        SupabaseHttp.json(method, path, token, body, headers)
+    },
+) {
+    constructor(context: Context, repo: NotePadRepository, auth: AuthManager, key: () -> ByteArray?) :
+        this(context, repo, auth, key, SyncJsonTransport { method, path, token, body, headers ->
+            SupabaseHttp.json(method, path, token, body, headers)
+        })
+
+    private val db: SQLiteDatabase get() = repo.helper.writableDatabase
+    private val assetsDir = File(context.filesDir, "assets").apply { mkdirs() }
+
+    data class Result(val pushed: Int, val pulled: Int, val rejected: Int = 0)
+
+    @Volatile var rejectedRows: Int = 0
+        private set
+
+    /** Returns how many rows the server refused with 403 (owned by another account); the others are uploaded. */
+    private fun pushIndividually(table: String, payload: JSONArray, token: String): Int {
+        var rejected = 0
+        for (i in 0 until payload.length()) {
+            try {
+                transport.json("POST", "/rest/v1/$table?on_conflict=id", token, JSONArray().put(payload.getJSONObject(i)).toString(),
+                    mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")).orThrow()
+            } catch (e: HttpException) {
+                if (e.code != 403) throw e
+                rejected++
+                Log.w(TAG, "server rejected $table row ${payload.getJSONObject(i).optString("id")} (403, owned by another account); dropping from outbox")
+            }
+        }
+        return rejected
+    }
+
+    fun pendingCount(): Int = db.rawQuery("select count(*) from outbox", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    /** PDF assets materialised by this run's pull; their notebooks get background OCR on this device. */
+    private val pulledPdfAssets = mutableSetOf<String>()
+
+    fun sync(): Result {
+        rejectedRows = 0
+        pulledPdfAssets.clear()
+        val session = auth.session.value ?: throw IllegalStateException("Not signed in")
+        val k = key() ?: throw IllegalStateException("Encryption passphrase not set")
+        val token = auth.token()
+        // Audio segment files predate the sync outbox. Materialize deterministic asset manifests
+        // before the parent recording rows are pushed; this keeps uploads outside SQLite transactions.
+        ensureAudioAssets()
+        ensureOutboxForLocalOnlyTables()
+        // Push first: an older client may have overwritten the server row since this device last
+        // synced. The server trigger records that losing ciphertext only when this device restores
+        // its current version; pulling before this push could advance the watermark past recovery.
+        var pushed = 0
+        for (t in TABLES) {
+            try {
+                pushed += push(t, token, session.userId, k)
+            } catch (e: HttpException) {
+                if (SyncSchemaFallback.shouldDeferTable(t, e.code, e.message.orEmpty())) {
+                    Log.w(TAG, "server schema lacks $t; keeping queued changes for a later retry", e)
+                } else {
+                    throw e
+                }
+            }
+        }
+        var pulled = 0
+        for (t in TABLES) {
+            try {
+                pulled += pull(t, token, session.userId, k)
+            } catch (e: HttpException) {
+                if (SyncSchemaFallback.shouldDeferTable(t, e.code, e.message.orEmpty())) {
+                    Log.w(TAG, "server schema lacks $t; skipping pull until migration is applied", e)
+                } else {
+                    throw e
+                }
+            }
+        }
+        queueOcrForPulledPdfs()
+        try {
+            pulled += pullInkHistory(token, session.userId, k)
+        } catch (e: HttpException) {
+            if (SyncSchemaFallback.shouldDeferTable("ink_history", e.code, e.message.orEmpty())) {
+                Log.w(TAG, "server schema lacks ink_history; skipping history recovery until migration is applied", e)
+            } else {
+                throw e
+            }
+        }
+        repo.changed()
+        return Result(pushed, pulled, rejectedRows)
+    }
+
+    /** OCR word boxes are device-local (derived from the PDF), so a PDF that arrives by sync is recognised here. */
+    private fun queueOcrForPulledPdfs() {
+        if (pulledPdfAssets.isEmpty()) return
+        val notebooks = mutableSetOf<String>()
+        pulledPdfAssets.chunked(500).forEach { ids ->
+            db.rawQuery(
+                "select distinct notebook_id from pages where kind = 'pdf' and deleted_at is null and asset_id in (${ids.joinToString(",") { "?" }})",
+                ids.toTypedArray(),
+            ).use { c -> while (c.moveToNext()) notebooks += c.getString(0) }
+        }
+        notebooks.forEach { id ->
+            runCatching { com.hashim.notepad.pdf.PdfOcrWorker.enqueueAutomatic(context, id) }
+                .onFailure { Log.w(TAG, "Could not queue background OCR for pulled notebook=$id", it) }
+        }
+        Log.i(TAG, "Queued background OCR for ${notebooks.size} notebooks from ${pulledPdfAssets.size} pulled PDF assets")
+    }
+
+    // ---------------------------------------------------------------- pull
+
+    private fun pull(table: String, token: String, uid: String, k: ByteArray): Int {
+        var cursor = SyncCursorCodec.decode(meta("pull.$table"))
+        var total = 0
+        while (true) {
+            val path = "/rest/v1/$table?select=*&user_id=eq.${queryComponent(uid)}&${SyncCursorCodec.postgrestWhere(cursor)}&order=updated_at.asc,id.asc&limit=$PAGE"
+            val rows = JSONArray(transport.json("GET", path, token, null, emptyMap()).orThrow().text)
+            if (rows.length() == 0) break
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val rowCursor = SyncCursor(row.optString("updated_at", SyncEngine.iso(System.currentTimeMillis())), remoteRowId(table, row))
+                // Network work happens before the transaction: holding SQLite's write lock during a
+                // multi-megabyte download stalled every local save (and the UI waiting on it) until it finished.
+                if (table == "assets") prepareAssetFile(row, k, token)
+                // A row and its acknowledgement are one transaction. If decoding/applying throws,
+                // neither the row nor its cursor is committed, so a later run retries this row.
+                db.beginTransaction()
+                try {
+                    if (applyRemote(table, row, k, token)) total++
+                    setMeta("pull.$table", SyncCursorCodec.encode(rowCursor))
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                cursor = rowCursor
+            }
+            if (rows.length() < PAGE) break
+        }
+        return total
+    }
+
+    /** Enumerate immutable IDs, not a permanent timestamp watermark: late commits cannot be skipped.
+     * Ciphertext is downloaded only for IDs missing locally; completed versions are never re-downloaded.
+     */
+    private fun pullInkHistory(token: String, uid: String, k: ByteArray): Int {
+        var cursor: InkHistoryServerCursor? = null
+        var total = 0
+        while (true) {
+            val after = cursor?.let {
+                "&or=(captured_at.gt.${queryComponent(it.capturedAt)},and(captured_at.eq.${queryComponent(it.capturedAt)},id.gt.${queryComponent(it.id)}))"
+            } ?: ""
+            val metadata = JSONArray(transport.json("GET", "/rest/v1/ink_history?select=id,captured_at&user_id=eq.${queryComponent(uid)}$after&order=captured_at.asc,id.asc&limit=$PAGE", token, null, emptyMap()).orThrow().text)
+            if (metadata.length() == 0) break
+            val ids = List(metadata.length()) { metadata.getJSONObject(it).getString("id") }
+            val existing = db.rawQuery("select id from ink_history where id in (${ids.joinToString(",") { "?" }})", ids.toTypedArray()).use { c ->
+                buildSet { while (c.moveToNext()) add(c.getString(0)) }
+            }
+            for (batch in ids.filterNot { it in existing }.chunked(20)) {
+                val path = "/rest/v1/ink_history?select=id,page_id,layer,revision,stroke_count,data_enc,source_updated_at,captured_at,source" +
+                    "&user_id=eq.${queryComponent(uid)}&id=in.(${batch.joinToString(",") { queryComponent(it) }})&order=captured_at.asc,id.asc&limit=20"
+                val rows = JSONArray(transport.json("GET", path, token, null, emptyMap()).orThrow().text)
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    val data = Crypto.decrypt(k, unhex(row.getString("data_enc")))
+                    db.beginTransaction()
+                    try {
+                        InkHistoryStore.recordRemote(db, row.getString("id"), row.getString("page_id"), row.getInt("layer"), row.getInt("revision"), row.getInt("stroke_count"), data,
+                            ms(row.getString("source_updated_at")), ms(row.getString("captured_at")), row.optString("source", "server-overwrite"))
+                        db.setTransactionSuccessful()
+                    } finally { db.endTransaction() }
+                    total++
+                }
+            }
+            val last = metadata.getJSONObject(metadata.length() - 1)
+            cursor = InkHistoryServerCursor(last.getString("captured_at"), last.getString("id"))
+            if (metadata.length() < PAGE) break
+        }
+        return total
+    }
+
+    private data class InkHistoryServerCursor(val capturedAt: String, val id: String)
+
+    /** Explicit recovery also checks current cloud ink, independent of mutable-row watermarks. */
+    fun refreshPageInkRecovery(pageId: String): Int {
+        val uid = auth.session.value?.userId ?: return 0
+        val k = key() ?: return 0
+        val token = auth.token()
+        val rows = JSONArray(transport.json("GET", "/rest/v1/stroke_batches?select=page_id,layer,revision,stroke_count,data_enc,updated_at&user_id=eq.${queryComponent(uid)}&page_id=eq.${queryComponent(pageId)}&limit=200", token, null, emptyMap()).orThrow().text)
+        db.beginTransaction()
+        try {
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                InkHistoryStore.record(db, pageId, row.getInt("layer"), row.getInt("revision"), row.getInt("stroke_count"), Crypto.decrypt(k, unhex(row.getString("data_enc"))), ms(row.getString("updated_at")), source = "current-cloud-version")
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return rows.length()
+    }
+
+    /** Returns true when the remote row replaced local state. */
+    @androidx.annotation.VisibleForTesting
+    internal fun applyRemote(table: String, r: JSONObject, k: ByteArray, token: String): Boolean {
+        // OCR word boxes are derived and device-local; never query or write them through sync.
+        if (table == "ocr_words") return false
+        val id = remoteRowId(table, r)
+        val remoteUpdated = ms(r.optString("updated_at", SyncEngine.iso(System.currentTimeMillis())))
+        val localKey = when (table) {
+            "stroke_batches", "recognition" -> r.optString("page_id")
+            "ink_timestamps" -> childRowId(table, r)
+            else -> id
+        }
+        if (table == "assets") {
+            // A DB row alone is not a downloaded asset. A missing/truncated file must be repaired.
+            val localFile = localAssetPath(id)?.let(::File)
+            val pending = db.rawQuery("select 1 from outbox where table_name = 'assets' and row_id = ?", arrayOf(id)).use { it.moveToFirst() }
+            if (pending) return false
+            val cached = db.rawQuery("select storage_key, audio_removed_at from assets where id = ?", arrayOf(id)).use { c ->
+                if (c.moveToFirst()) Pair(c.getString(0), if (c.isNull(1)) null else c.getLong(1)) else null
+            }
+            val removedAt = if (r.isNull("audio_removed_at")) null else ms(r.getString("audio_removed_at"))
+            if (localFile != null && assetFileMatches(localFile, r) && cached?.first == str(r, "storage_key") && cached?.second == removedAt) return false
+        }
+        val localStroke = if (table == "stroke_batches") db.rawQuery(
+            "select revision,stroke_count,data,updated_at from stroke_batches where page_id = ? and layer = ?",
+            arrayOf(r.optString("page_id"), r.optInt("layer").toString()),
+        ).use { c -> if (c.moveToFirst()) arrayOf(c.getInt(0), c.getInt(1), c.getBlob(2), c.getLong(3)) else null } else null
+        val localUpdated = when {
+            localStroke != null -> localStroke[3] as Long
+            table == "assets" || table == "ink_timestamps" || table == "audio_markers" -> null
+            else -> db.rawQuery("select updated_at from $table where id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.getLong(0) else null }
+        }
+        if (localUpdated != null && localUpdated > remoteUpdated) return false // local is newer; the push will win
+        if (localUpdated != null && localUpdated == remoteUpdated) {
+            if (table == "stroke_batches") {
+                val remoteData = bytes(r, "data_enc")?.let { Crypto.decrypt(k, it) } ?: return false
+                val localData = localStroke?.get(2) as? ByteArray
+                if (localData != null && !localData.contentEquals(remoteData)) {
+                    // Same-millisecond writes are possible on old clients. Keep the local queued
+                    // version and journal the remote candidate; never clear its outbox entry.
+                    InkHistoryStore.record(db, r.getString("page_id"), r.optInt("layer"), r.optInt("revision", 1), r.optInt("stroke_count"), remoteData, remoteUpdated, source = "remote-tie-kept")
+                    return false
+                }
+            }
+            clearOutbox(table, localKey); return false
+        }
+        val cv = ContentValues()
+        when (table) {
+            "notebooks" -> {
+                cv.put("id", id); cv.put("title", decText(k, r, "title_enc") ?: "Untitled"); cv.put("cover_color", str(r, "cover_color"))
+                val optionalColumns = SyncSchemaFallback.optionalColumns.getValue("notebooks")
+                val local = db.query("notebooks", optionalColumns.toTypedArray(), "id = ?", arrayOf(id), null, null, null).use { c ->
+                    if (c.moveToFirst()) c.toMap() else emptyMap()
+                }
+                for (column in optionalColumns) {
+                    if (r.has(column)) {
+                        if (r.isNull(column)) cv.putNull(column)
+                        else when (column) {
+                            "last_page_index" -> cv.put(column, r.optInt(column, 0))
+                            "last_opened_at" -> cv.put(column, r.optLong(column))
+                            else -> cv.put(column, r.optString(column))
+                        }
+                    } else {
+                        if (column in local) {
+                            when (val value = local[column]) {
+                                null -> cv.putNull(column)
+                                is Long -> cv.put(column, value)
+                                is Int -> cv.put(column, value)
+                                else -> cv.put(column, value.toString())
+                            }
+                        }
+                    }
+                }
+                cv.put("language", str(r, "language") ?: "ar"); cv.put("sort_order", r.optInt("sort_order")); cv.put("deleted_at", msOrNull(r, "deleted_at"))
+                cv.put("created_at", ms(r.getString("created_at"))); cv.put("updated_at", remoteUpdated)
+            }
+            "folders" -> {
+                cv.put("id", id); cv.put("name", decText(k, r, "name_enc") ?: ""); cv.put("color", str(r, "color"))
+                cv.put("sort_order", r.optInt("sort_order")); cv.put("deleted_at", msOrNull(r, "deleted_at"))
+                cv.put("created_at", ms(r.getString("created_at"))); cv.put("updated_at", remoteUpdated)
+            }
+            "tags" -> {
+                cv.put("id", id); cv.put("name", decText(k, r, "name_enc") ?: ""); cv.put("color", str(r, "color"))
+                cv.put("deleted_at", msOrNull(r, "deleted_at")); cv.put("created_at", ms(r.getString("created_at"))); cv.put("updated_at", remoteUpdated)
+            }
+            "notebook_tags" -> {
+                cv.put("id", id); cv.put("notebook_id", r.getString("notebook_id")); cv.put("tag_id", r.getString("tag_id"))
+                cv.put("deleted_at", msOrNull(r, "deleted_at")); cv.put("updated_at", remoteUpdated)
+            }
+            "pages" -> {
+                cv.put("id", id); cv.put("notebook_id", r.getString("notebook_id")); cv.put("sort_key", r.getDouble("sort_key")); cv.put("kind", r.getString("kind"))
+                cv.put("asset_id", str(r, "asset_id")); if (r.isNull("pdf_page_index")) cv.putNull("pdf_page_index") else cv.put("pdf_page_index", r.getInt("pdf_page_index"))
+                cv.put("width_pt", r.optDouble("width_pt", 595.0).toFloat()); cv.put("height_pt", r.optDouble("height_pt", 842.0).toFloat())
+                val bookmarked = if (r.has("bookmarked")) r.optBoolean("bookmarked", false) else
+                    db.rawQuery("select bookmarked from pages where id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.getInt(0) != 0 else false }
+                cv.put("bookmarked", if (bookmarked) 1 else 0)
+                val rotation = if (r.has("rotation")) r.optInt("rotation", 0) else
+                    db.rawQuery("select rotation from pages where id = ?", arrayOf(id)).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                cv.put("rotation", rotation)
+                cv.put("deleted_at", msOrNull(r, "deleted_at")); cv.put("created_at", ms(r.getString("created_at"))); cv.put("updated_at", remoteUpdated)
+            }
+            "stroke_batches" -> {
+                val data = bytes(r, "data_enc")?.let { Crypto.decrypt(k, it) } ?: return false
+                db.rawQuery(
+                    "select revision,stroke_count,data,updated_at from stroke_batches where page_id = ? and layer = ?",
+                    arrayOf(r.getString("page_id"), r.optInt("layer").toString()),
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        // Save the displaced bytes before either delete or REPLACE can invoke SQLite's
+                        // conflict path. This is the exact losing checkpoint, independent of triggers.
+                        InkHistoryStore.record(
+                            db = db,
+                            pageId = r.getString("page_id"),
+                            layer = r.optInt("layer"),
+                            revision = c.getInt(0),
+                            strokeCount = c.getInt(1),
+                            data = c.getBlob(2),
+                            updatedAt = c.getLong(3),
+                            source = "remote-overwrite",
+                        )
+                    }
+                }
+                db.delete("stroke_batches", "page_id = ? and layer = ? and id <> ?", arrayOf(r.getString("page_id"), r.optInt("layer").toString(), id))
+                cv.put("id", id); cv.put("page_id", r.getString("page_id")); cv.put("layer", r.optInt("layer")); cv.put("revision", r.optInt("revision", 1))
+                cv.put("stroke_count", r.optInt("stroke_count")); cv.put("data", data); cv.put("updated_at", remoteUpdated)
+            }
+            "text_blocks" -> {
+                cv.put("id", id); cv.put("page_id", r.getString("page_id")); cv.put("x_pt", r.getDouble("x_pt").toFloat()); cv.put("y_pt", r.getDouble("y_pt").toFloat())
+                cv.put("w_pt", r.getDouble("w_pt").toFloat()); cv.put("direction", str(r, "direction") ?: "auto"); cv.put("content", decText(k, r, "content_enc") ?: "")
+                if (r.has("color_argb")) {
+                    if (r.isNull("color_argb")) cv.putNull("color_argb") else cv.put("color_argb", r.getInt("color_argb"))
+                } else {
+                    db.rawQuery("select color_argb from text_blocks where id = ?", arrayOf(id)).use { c ->
+                        if (c.moveToFirst()) {
+                            if (c.isNull(0)) cv.putNull("color_argb") else cv.put("color_argb", c.getInt(0))
+                        }
+                    }
+                }
+                cv.put("deleted_at", msOrNull(r, "deleted_at")); cv.put("updated_at", remoteUpdated)
+            }
+            "page_images" -> {
+                cv.put("id", id); cv.put("page_id", r.getString("page_id")); cv.put("asset_id", r.getString("asset_id"))
+                cv.put("x_pt", r.getDouble("x_pt")); cv.put("y_pt", r.getDouble("y_pt")); cv.put("w_pt", r.getDouble("w_pt")); cv.put("h_pt", r.getDouble("h_pt"))
+                cv.put("deleted_at", msOrNull(r, "deleted_at")); cv.put("updated_at", remoteUpdated)
+            }
+            "assets" -> {
+                val storageKey = str(r, "storage_key") ?: return false
+                val expiredAudio = r.optString("kind") == "audio" && !r.isNull("audio_removed_at")
+                val local = if (expiredAudio) localAssetPath(id)?.let(::File) ?: File(assetsDir, "$id.m4a") else prepareAssetFile(r, k, token) ?: return false
+                if (expiredAudio) cv.put("audio_removed_at", ms(r.getString("audio_removed_at"))) else cv.putNull("audio_removed_at")
+                cv.put("id", id); cv.put("kind", r.getString("kind")); cv.put("local_path", local.absolutePath); cv.put("storage_key", storageKey)
+                if (r.optString("kind") == "pdf") pulledPdfAssets += id
+                cv.put("byte_size", r.optLong("byte_size")); cv.put("sha256", r.optString("sha256")); if (r.isNull("page_count")) cv.putNull("page_count") else cv.put("page_count", r.getInt("page_count"))
+                cv.put("name", decText(k, r, "name_enc")); cv.put("created_at", ms(r.getString("created_at")))
+            }
+            "recognition" -> {
+                cv.put("id", id); cv.put("page_id", r.getString("page_id")); cv.put("source", r.getString("source")); cv.put("language", str(r, "language"))
+                cv.put("text", decText(k, r, "text_enc") ?: ""); cv.put("updated_at", remoteUpdated)
+                db.delete("recognition", "page_id = ? and source = ? and id <> ?", arrayOf(r.getString("page_id"), r.getString("source"), id))
+            }
+            "split_pairs" -> {
+                if (r.optBoolean("deleted", false)) {
+                    // Retain the deletion timestamp: an older pair on another
+                    // device must not silently restore a dismissed split view.
+                    db.update("split_pairs", ContentValues().apply {
+                        put("deleted", 1); put("updated_at", remoteUpdated)
+                    }, "id = ?", arrayOf(id))
+                    clearOutbox(table, id)
+                    return true
+                }
+                cv.put("deleted", 0)
+                val left = str(r, "left_notebook_id") ?: return false
+                val right = str(r, "right_notebook_id") ?: return false
+                if (!parentExists("notebooks", left) || !parentExists("notebooks", right)) return false
+                cv.put("id", id); cv.put("left_notebook_id", left); cv.put("right_notebook_id", right)
+                cv.put("divider_ratio", r.optDouble("divider_ratio", 0.5)); cv.put("swapped", if (r.optBoolean("swapped")) 1 else 0)
+                cv.put("updated_at", remoteUpdated)
+            }
+            "recordings" -> {
+                if (r.optBoolean("deleted", false)) {
+                    db.delete("recordings", "id = ?", arrayOf(id))
+                    clearOutbox(table, id)
+                    return true
+                }
+                val notebookId = str(r, "notebook_id") ?: return false
+                if (!parentExists("notebooks", notebookId)) return false
+                cv.put("id", id); cv.put("notebook_id", notebookId)
+                cv.put("title", decText(k, r, "title_enc") ?: "Lecture recording")
+                cv.put("started_at", r.optString("started_at").takeIf(String::isNotBlank)?.let(::ms) ?: remoteUpdated)
+                cv.put("duration_ms", r.optLong("duration_ms", 0)); cv.put("active", if (r.optBoolean("active", false)) 1 else 0)
+                val oldSegments = db.query("recordings", arrayOf("segments"), "id = ?", arrayOf(id), null, null, null).use { c ->
+                    if (c.moveToFirst()) c.getString(0) else "[]"
+                }
+                val assetIds = decText(k, r, "asset_ids_enc")
+                // Never drop a missing segment: it would shift playback timestamps and index-derived asset IDs.
+                // Throw before replacing the row so pull retains its cursor and retries after assets are available.
+                val segments = assetIds?.let { encoded ->
+                    val ids = JSONArray(encoded)
+                    List(ids.length()) { index ->
+                        localAssetPath(ids.getString(index))
+                            ?: throw java.io.IOException("Audio segment ${index + 1} is not available yet; retry sync")
+                    }
+                }
+                cv.put("segments", JSONArray(segments ?: runCatching { JSONArray(oldSegments).let { a -> List(a.length()) { i -> a.getString(i) } } }.getOrDefault(emptyList())).toString())
+                cv.put("deleted", 0); cv.put("updated_at", remoteUpdated)
+            }
+            "ink_timestamps" -> {
+                val recordingId = str(r, "recording_id") ?: return false
+                val pageId = str(r, "page_id") ?: return false
+                if (r.optBoolean("deleted", false)) {
+                    db.delete("ink_timestamps", "recording_id = ? and page_id = ? and item_kind = ? and item_key = ?", arrayOf(recordingId, pageId, r.optString("item_kind"), r.optString("item_key")))
+                    clearOutbox(table, childRowId(table, r)); return true
+                }
+                if (!parentExists("recordings", recordingId) || !parentExists("pages", pageId)) return false
+                cv.put("recording_id", recordingId); cv.put("page_id", pageId); cv.put("item_kind", r.optString("item_kind")); cv.put("item_key", r.optString("item_key")); cv.put("t_ms", r.optLong("t_ms", 0).coerceAtLeast(0))
+                db.delete("ink_timestamps", "recording_id = ? and page_id = ? and item_kind = ? and item_key = ?", arrayOf(recordingId, pageId, r.optString("item_kind"), r.optString("item_key")))
+            }
+            "audio_markers" -> {
+                if (r.optBoolean("deleted", false)) { db.delete("audio_markers", "id = ?", arrayOf(id)); clearOutbox(table, id); return true }
+                val recordingId = str(r, "recording_id") ?: return false
+                if (!parentExists("recordings", recordingId)) return false
+                cv.put("id", id); cv.put("recording_id", recordingId); cv.put("t_ms", r.optLong("t_ms", 0).coerceAtLeast(0)); cv.put("kind", r.optString("kind"))
+            }
+            "pdf_marks" -> {
+                cv.put("id", id); cv.put("notebook_id", r.getString("notebook_id")); cv.put("page_id", r.getString("page_id"))
+                cv.put("kind", r.getString("kind")); cv.put("color_argb", r.optInt("color_argb"))
+                cv.put("quads", r.getString("quads")); if (r.isNull("char_start")) cv.putNull("char_start") else cv.put("char_start", r.getInt("char_start"))
+                if (r.isNull("char_end")) cv.putNull("char_end") else cv.put("char_end", r.getInt("char_end"))
+                cv.put("text", decText(k, r, "text_enc") ?: ""); if (r.isNull("note_enc")) cv.putNull("note") else cv.put("note", decText(k, r, "note_enc"))
+                cv.put("created_at", ms(r.getString("created_at"))); cv.put("updated_at", remoteUpdated); cv.put("deleted", if (r.optBoolean("deleted")) 1 else 0)
+            }
+        }
+        // Every synced table is keyed by a TEXT id, and SQLite accepts NULL in a TEXT primary key: a branch
+        // that forgets the id silently stores unaddressable rows (this is how pulled PDF marks crashed the app).
+        // ink_timestamps uses its natural composite primary key locally; its deterministic remote id
+        // is only a cursor/outbox key and must never be written to SQLite.
+        if (table != "ink_timestamps" && !cv.containsKey("id")) cv.put("id", id)
+        // Repair an asset in place: REPLACE can delete dependent rows through foreign-key cascades.
+        if (table != "assets" || db.update(table, cv, "id = ?", arrayOf(id)) == 0) {
+            db.insertWithOnConflict(table, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        clearOutbox(table, localKey)
+        return true
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun assetFileMatches(file: File, row: JSONObject): Boolean {
+        if (!file.isFile || file.length() == 0L) return false
+        val size = row.optLong("byte_size", 0L)
+        if (size > 0L && file.length() != size) return false
+        val expectedHash = row.optString("sha256").takeIf { it.isNotBlank() && it != "null" }
+        return expectedHash == null || sha256(file).equals(expectedHash, ignoreCase = true)
+    }
+
+    /** Existing local copy of a remote asset, downloading and decrypting it (streamed, via temp files) if needed. */
+    private fun prepareAssetFile(r: JSONObject, k: ByteArray, token: String): File? {
+        val id = r.getString("id")
+        val storageKey = str(r, "storage_key") ?: return null
+        val kind = r.optString("kind")
+        if (kind == "audio" && !r.isNull("audio_removed_at")) return null
+        val isImage = kind == "image"
+        // The origin device already has audio under audio/<recording-id>. Do not download a duplicate.
+        localAssetPath(id)?.let(::File)?.takeIf { assetFileMatches(it, r) }?.let { return it }
+        ASSET_EXTENSIONS.map { File(assetsDir, "$id.$it") }.firstOrNull { assetFileMatches(it, r) }?.let { return it }
+        val encrypted = File(assetsDir, "$id.download")
+        val plain = File(assetsDir, "$id.decrypted")
+        try {
+            SupabaseHttp.download("/storage/v1/object/assets/$storageKey", token, encrypted).orThrow()
+            Crypto.decryptFile(k, encrypted, plain)
+            if (!assetFileMatches(plain, r)) throw java.io.IOException("Downloaded asset $id did not match its size/hash")
+            val extension = when {
+                isImage -> plain.inputStream().use { imageExtension(it.readNBytesCompat(12)) }
+                kind == "audio" -> "audio"
+                else -> "pdf"
+            }
+            val target = File(assetsDir, "$id.$extension")
+            if (!plain.renameTo(target)) throw java.io.IOException("Could not store asset $id")
+            return target
+        } finally {
+            encrypted.delete()
+            plain.delete()
+        }
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(n: Int): ByteArray {
+        val out = ByteArray(n)
+        var read = 0
+        while (read < n) {
+            val r = read(out, read, n - read)
+            if (r < 0) break
+            read += r
+        }
+        return out.copyOf(read)
+    }
+
+    // ---------------------------------------------------------------- push
+
+    private fun push(table: String, token: String, uid: String, k: ByteArray): Int {
+        val ids = db.rawQuery("select row_id from outbox where table_name = ?", arrayOf(table)).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+        if (ids.isEmpty()) return 0
+        var pushed = 0
+        for (chunk in ids.chunked(50)) {
+            val payload = JSONArray()
+            val deleteRecognitionFor = ArrayList<String>()
+            val snapshots = mutableMapOf<String, String>()
+            for (rowId in chunk) {
+                if (table == "recognition") deleteRecognitionFor.add(rowId)
+                val queuedRows = rowsForOutbox(table, rowId)
+                snapshots[rowId] = rowFingerprint(queuedRows, ignoreStorageKey = table == "assets")
+                queuedRows.forEach { payload.put(encodeRow(table, it, uid, k, token)) }
+            }
+            for (pageId in deleteRecognitionFor) transport.json("DELETE", "/rest/v1/recognition?page_id=eq.$pageId&user_id=eq.$uid", token, null, emptyMap()).orThrow()
+            val missingColumns = linkedSetOf<String>()
+            if (payload.length() > 0) {
+                var compatiblePayload = payload
+                while (true) {
+                    try {
+                        transport.json("POST", "/rest/v1/$table?on_conflict=id", token, compatiblePayload.toString(),
+                            mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")).orThrow()
+                        break
+                    } catch (e: HttpException) {
+                        if (e.code == 403) {
+                            // Row-level security: at least one row id already exists on the server under another account
+                            // (this device synced a different account before). Push the rest one by one and drop the
+                            // rejected rows from the outbox instead of blocking every future sync pass.
+                            rejectedRows += pushIndividually(table, compatiblePayload, token)
+                            break
+                        }
+                        val newlyMissing = SyncSchemaFallback.missingColumns(table, e.code, e.message.orEmpty(), missingColumns)
+                        if (newlyMissing.isEmpty()) throw e
+                        missingColumns += newlyMissing
+                        compatiblePayload = JSONArray()
+                        for (i in 0 until payload.length()) {
+                            compatiblePayload.put(JSONObject(payload.getJSONObject(i).toString()).also { row ->
+                                missingColumns.forEach { row.remove(it) }
+                            })
+                        }
+                    }
+                }
+                if (missingColumns.isNotEmpty()) {
+                    Log.w(TAG, "server lacks optional columns on $table (${missingColumns.joinToString()}); pushed compatible rows and kept them queued")
+                }
+            }
+            if (table == "recordings" && missingColumns.isEmpty()) {
+                for (index in 0 until payload.length()) {
+                    val row = payload.getJSONObject(index)
+                    val idsJson = JSONArray(Crypto.decryptText(k, unhex(row.getString("asset_ids_enc"))))
+                    val assetIds = List(idsJson.length()) { idsJson.getString(it) }
+                    if (assetIds.isNotEmpty()) {
+                        val registered = com.hashim.notepad.audio.AudioHousekeepingSync.registerManifest(
+                            uid, token, row.getString("id"), assetIds, row.optBoolean("deleted"),
+                            row.optBoolean("active"), ms(row.getString("updated_at")),
+                        )
+                        if (!registered.registered) throw IllegalStateException(registered.reason ?: "Audio manifest registration stayed pending")
+                    }
+                }
+            }
+            db.beginTransaction()
+            try {
+                if (missingColumns.isEmpty()) {
+                    for (rowId in chunk) {
+                        // A save/delete committed while POST was in flight must remain queued. SQLite
+                        // serializes this check with the acknowledgement transaction.
+                        if (rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets") == snapshots[rowId]) clearOutbox(table, rowId)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            pushed += payload.length()
+        }
+        return pushed
+    }
+
+    private fun rows(table: String, where: String, arg: String): List<Map<String, Any?>> =
+        db.query(table, null, where, arrayOf(arg), null, null, null).use { c ->
+            buildList { while (c.moveToNext()) add(c.toMap()) }
+        }
+
+    private fun rowsForOutbox(table: String, rowId: String): List<Map<String, Any?>> = when (table) {
+        "stroke_batches", "recognition" -> rows(table, "page_id = ?", rowId)
+        "ink_timestamps" -> inkOutboxParts(rowId)?.let { (recordingId, pageId, itemKind, itemKey) ->
+            db.query(
+                table, null,
+                "recording_id = ? and page_id = ? and item_kind = ? and item_key = ?",
+                arrayOf(recordingId, pageId, itemKind, itemKey), null, null, null,
+            ).use { c -> buildList { while (c.moveToNext()) add(c.toMap()) } }
+        } ?: emptyList()
+        else -> rows(table, "id = ?", rowId)
+    }
+
+    private fun rowFingerprint(rows: List<Map<String, Any?>>, ignoreStorageKey: Boolean = false): String = rows
+        .map { row -> row.filterKeys { !ignoreStorageKey || it != "storage_key" }.toSortedMap().entries.joinToString(";") { (key, value) -> "$key=${fingerprintValue(value)}" } }
+        .sorted()
+        .joinToString("|")
+
+    private fun fingerprintValue(value: Any?): String = when (value) {
+        null -> "null"
+        is ByteArray -> "blob:${value.size}:${hex(MessageDigest.getInstance("SHA-256").digest(value))}"
+        else -> value.toString().let { "${value.javaClass.name}:${it.length}:$it" }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun encodeRow(table: String, m: Map<String, Any?>, uid: String, k: ByteArray, token: String): JSONObject {
+        val o = JSONObject()
+        o.put("id", m["id"]); o.put("user_id", uid)
+        fun ts(col: String) = (m[col] as? Long)?.let { iso(it) }
+        when (table) {
+            "notebooks" -> {
+                o.put("title_enc", hex(Crypto.encryptText(k, m["title"] as String))); o.put("cover_color", m["cover_color"] ?: JSONObject.NULL)
+                o.put("folder_id", m["folder_id"] ?: JSONObject.NULL)
+                o.put("document_kind", m["document_kind"] ?: "notes")
+                o.put("last_page_index", m["last_page_index"] ?: 0)
+                o.put("last_opened_at", m["last_opened_at"] ?: JSONObject.NULL)
+                o.put("file_asset_id", m["file_asset_id"] ?: JSONObject.NULL)
+                o.put("file_mime_type", m["file_mime_type"] ?: JSONObject.NULL)
+                o.put("original_filename", m["original_filename"] ?: JSONObject.NULL)
+                o.put("language", m["language"]); o.put("sort_order", m["sort_order"]); o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL)
+                o.put("created_at", ts("created_at")); o.put("updated_at", ts("updated_at"))
+            }
+            "folders" -> {
+                o.put("name_enc", hex(Crypto.encryptText(k, m["name"] as String))); o.put("color", m["color"] ?: JSONObject.NULL)
+                o.put("sort_order", m["sort_order"]); o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL)
+                o.put("created_at", ts("created_at")); o.put("updated_at", ts("updated_at"))
+            }
+            "tags" -> {
+                o.put("name_enc", hex(Crypto.encryptText(k, m["name"] as String))); o.put("color", m["color"] ?: JSONObject.NULL)
+                o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL); o.put("created_at", ts("created_at")); o.put("updated_at", ts("updated_at"))
+            }
+            "notebook_tags" -> {
+                o.put("notebook_id", m["notebook_id"]); o.put("tag_id", m["tag_id"])
+                o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL); o.put("updated_at", ts("updated_at"))
+            }
+            "pages" -> {
+                o.put("notebook_id", m["notebook_id"]); o.put("sort_key", m["sort_key"]); o.put("kind", m["kind"]); o.put("asset_id", m["asset_id"] ?: JSONObject.NULL)
+                o.put("pdf_page_index", m["pdf_page_index"] ?: JSONObject.NULL); o.put("width_pt", m["width_pt"]); o.put("height_pt", m["height_pt"])
+                o.put("bookmarked", (m["bookmarked"] as? Number)?.toInt()?.let { it != 0 } ?: false)
+                o.put("rotation", m["rotation"] ?: 0)
+                o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL); o.put("created_at", ts("created_at")); o.put("updated_at", ts("updated_at"))
+            }
+            "stroke_batches" -> {
+                val data = m["data"] as ByteArray
+                o.put("page_id", m["page_id"]); o.put("layer", m["layer"]); o.put("revision", m["revision"]); o.put("stroke_count", m["stroke_count"])
+                o.put("data_enc", hex(Crypto.encrypt(k, data))); o.put("byte_size", data.size); o.put("updated_at", ts("updated_at"))
+            }
+            "text_blocks" -> {
+                o.put("page_id", m["page_id"]); o.put("x_pt", m["x_pt"]); o.put("y_pt", m["y_pt"]); o.put("w_pt", m["w_pt"]); o.put("direction", m["direction"])
+                o.put("color_argb", m["color_argb"] ?: JSONObject.NULL)
+                o.put("content_enc", hex(Crypto.encryptText(k, m["content"] as String))); o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL); o.put("updated_at", ts("updated_at"))
+            }
+            "page_images" -> {
+                o.put("page_id", m["page_id"]); o.put("asset_id", m["asset_id"]); o.put("x_pt", m["x_pt"]); o.put("y_pt", m["y_pt"])
+                o.put("w_pt", m["w_pt"]); o.put("h_pt", m["h_pt"]); o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL)
+                o.put("updated_at", ts("updated_at"))
+            }
+            "assets" -> {
+                val file = File(m["local_path"] as String)
+                val storageKey = (m["storage_key"] as? String) ?: if (m["kind"] == "audio")
+                    "$uid/${m["id"]}/${(m["audio_generation"] as? Number)?.toLong()?.takeIf { it > 0 } ?: System.currentTimeMillis()}" else "$uid/${m["id"]}"
+                if (m["storage_key"] == null) {
+                    if (!file.isFile || file.length() == 0L) {
+                        throw java.io.IOException("Local ${m["kind"]} file is missing; upload stays pending")
+                    }
+                    val expectedSize = (m["byte_size"] as? Number)?.toLong()
+                    val expectedHash = m["sha256"] as? String
+                    if ((expectedSize != null && expectedSize != file.length()) ||
+                        (!expectedHash.isNullOrBlank() && !sha256(file).equals(expectedHash, ignoreCase = true))
+                    ) throw java.io.IOException("Local ${m["kind"]} file changed; upload stays pending")
+                    SupabaseHttp.upload(
+                        "PUT", "/storage/v1/object/assets/$storageKey", token,
+                        contentLength = Crypto.encryptedSize(file.length()),
+                        contentType = "application/octet-stream",
+                        headers = mapOf("x-upsert" to "true"),
+                    ) { out -> file.inputStream().buffered().use { Crypto.encryptStream(k, it, out) } }.orThrow()
+                    db.execSQL("update assets set storage_key = ? where id = ?", arrayOf(storageKey, m["id"]))
+                }
+                if (m["kind"] == "audio" && m["storage_key"] == null) o.put("audio_removed_at", JSONObject.NULL)
+                o.put("kind", m["kind"]); o.put("storage_key", storageKey); o.put("byte_size", m["byte_size"]); o.put("sha256", m["sha256"])
+                o.put("page_count", m["page_count"] ?: JSONObject.NULL); o.put("name_enc", (m["name"] as? String)?.let { hex(Crypto.encryptText(k, it)) } ?: JSONObject.NULL)
+                o.put("created_at", ts("created_at")); o.put("updated_at", iso(System.currentTimeMillis()))
+                if (m["kind"] == "audio") o.put("updated_at", iso(maxOf((m["created_at"] as? Number)?.toLong() ?: 0L, (m["audio_generation"] as? Number)?.toLong() ?: 0L)))
+            }
+            "recognition" -> {
+                o.put("page_id", m["page_id"]); o.put("source", m["source"]); o.put("language", m["language"] ?: JSONObject.NULL)
+                o.put("text_enc", hex(Crypto.encryptText(k, m["text"] as String))); o.put("updated_at", ts("updated_at"))
+            }
+            "split_pairs" -> {
+                o.put("left_notebook_id", m["left_notebook_id"]); o.put("right_notebook_id", m["right_notebook_id"])
+                o.put("divider_ratio", m["divider_ratio"]); o.put("swapped", (m["swapped"] as? Number)?.toInt() != 0)
+                o.put("deleted", ((m["deleted"] as? Number)?.toInt() ?: 0) != 0); o.put("updated_at", ts("updated_at"))
+            }
+            "recordings" -> {
+                o.put("notebook_id", m["notebook_id"]); o.put("title_enc", hex(Crypto.encryptText(k, m["title"] as? String ?: "Lecture recording")))
+                o.put("started_at", iso((m["started_at"] as? Number)?.toLong() ?: System.currentTimeMillis()))
+                o.put("duration_ms", m["duration_ms"] ?: 0); o.put("active", (m["active"] as? Number)?.toInt() != 0); o.put("deleted", (m["deleted"] as? Number)?.toInt() != 0)
+                val ids = recordingAssetIds(m["id"].toString(), m["segments"] as? String)
+                ids.forEachIndexed { index, assetId ->
+                    val uploaded = db.rawQuery("select storage_key from assets where id = ?", arrayOf(assetId)).use { c ->
+                        c.moveToFirst() && !c.isNull(0) && c.getString(0).isNotBlank()
+                    }
+                    if (!uploaded) throw java.io.IOException("Audio segment ${index + 1} has not uploaded; recording stays pending")
+                }
+                o.put("asset_ids_enc", hex(Crypto.encryptText(k, JSONArray(ids).toString())))
+                o.put("created_at", iso((m["started_at"] as? Number)?.toLong() ?: System.currentTimeMillis())); o.put("updated_at", ts("updated_at"))
+            }
+            "ink_timestamps" -> {
+                o.put("id", listOf("ink", m["recording_id"], m["page_id"], m["item_kind"], m["item_key"]).joinToString(":"))
+                o.put("recording_id", m["recording_id"]); o.put("page_id", m["page_id"]); o.put("item_kind", m["item_kind"]); o.put("item_key", m["item_key"])
+                o.put("t_ms", m["t_ms"] ?: 0); o.put("deleted", false); o.put("updated_at", iso(System.currentTimeMillis()))
+            }
+            "audio_markers" -> {
+                o.put("recording_id", m["recording_id"]); o.put("t_ms", m["t_ms"] ?: 0); o.put("kind", m["kind"]); o.put("deleted", false); o.put("updated_at", iso(System.currentTimeMillis()))
+            }
+            "pdf_marks" -> {
+                o.put("notebook_id", m["notebook_id"]); o.put("page_id", m["page_id"]); o.put("kind", m["kind"])
+                o.put("color_argb", m["color_argb"]); o.put("quads", m["quads"]); o.put("char_start", m["char_start"] ?: JSONObject.NULL)
+                o.put("char_end", m["char_end"] ?: JSONObject.NULL); o.put("text_enc", hex(Crypto.encryptText(k, m["text"] as String)))
+                o.put("note_enc", (m["note"] as? String)?.let { hex(Crypto.encryptText(k, it)) } ?: JSONObject.NULL)
+                o.put("created_at", ts("created_at")); o.put("updated_at", ts("updated_at")); o.put("deleted", (m["deleted"] as? Number)?.toInt() != 0)
+            }
+        }
+        return o
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun remoteRowId(table: String, r: JSONObject): String = r.optString("id").takeIf { it.isNotBlank() } ?: childRowId(table, r)
+
+    private fun childRowId(table: String, r: JSONObject): String = when (table) {
+        "ink_timestamps" -> inkRowId(r.optString("recording_id"), r.optString("page_id"), r.optString("item_kind"), r.optString("item_key"))
+        else -> r.optString("id")
+    }
+
+    private fun inkRowId(recordingId: String, pageId: String, itemKind: String, itemKey: String): String =
+        listOf("ink", recordingId, pageId, itemKind, itemKey).joinToString(":")
+
+    private fun inkOutboxParts(rowId: String): List<String>? {
+        val parts = rowId.split(":")
+        return when {
+            parts.size == 5 && parts[0] == "ink" -> parts.drop(1)
+            parts.size == 4 -> parts
+            else -> null
+        }
+    }
+
+    private fun parentExists(table: String, id: String): Boolean = db.rawQuery("select 1 from $table where id = ?", arrayOf(id)).use { it.moveToFirst() }
+
+    private fun localAssetPath(id: String): String? = db.query("assets", arrayOf("local_path"), "id = ?", arrayOf(id), null, null, null).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    private fun recordingAssetIds(recordingId: String, segmentsJson: String?): List<String> = runCatching {
+        val a = JSONArray(segmentsJson ?: "[]")
+        List(a.length()) { i -> UUID.nameUUIDFromBytes("notepad-audio:$recordingId:$i".toByteArray()).toString() }
+    }.getOrDefault(emptyList())
+
+    private fun ensureOutboxForLocalOnlyTables() {
+        db.execSQL("insert or ignore into outbox(table_name, row_id) select 'recordings', id from recordings")
+        db.execSQL("insert or ignore into outbox(table_name, row_id) select 'audio_markers', id from audio_markers")
+        db.execSQL("insert or ignore into outbox(table_name, row_id) select 'split_pairs', id from split_pairs")
+        // Older clients queued the four-part local key, while remote rows and pull acknowledgements
+        // use the five-part id with the "ink" namespace. Normalize both before adding current rows.
+        db.query("ink_timestamps", arrayOf("recording_id", "page_id", "item_kind", "item_key"), null, null, null, null, null).use { c ->
+            while (c.moveToNext()) {
+                val legacy = listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)).joinToString(":")
+                val canonical = inkRowId(c.getString(0), c.getString(1), c.getString(2), c.getString(3))
+                db.execSQL("insert or ignore into outbox(table_name, row_id) values ('ink_timestamps', ?)", arrayOf(canonical))
+                db.delete("outbox", "table_name = ? and row_id = ?", arrayOf("ink_timestamps", legacy))
+            }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun ensureAudioAssets() {
+        db.query("recordings", arrayOf("id", "segments"), null, null, null, null, null).use { c ->
+            while (c.moveToNext()) {
+                val recordingId = c.getString(0)
+                val segments = runCatching { JSONArray(c.getString(1)) }.getOrNull() ?: continue
+                for (i in 0 until segments.length()) {
+                    val path = segments.optString(i).takeIf { it.isNotBlank() } ?: continue
+                    val file = com.hashim.notepad.audio.AudioSegmentFiles.resolve(context.filesDir, recordingId, path)
+                        ?.takeIf { it.isFile && it.length() > 0 } ?: continue
+                    val assetId = UUID.nameUUIDFromBytes("notepad-audio:$recordingId:$i".toByteArray()).toString()
+                    val exists = db.rawQuery("select 1 from assets where id = ?", arrayOf(assetId)).use { it.moveToFirst() }
+                    if (!exists) db.insertWithOnConflict("assets", null, ContentValues().apply {
+                        put("id", assetId); put("kind", "audio"); put("local_path", file.absolutePath); putNull("storage_key"); put("byte_size", file.length()); put("sha256", sha256(file)); putNull("page_count"); putNull("name"); put("created_at", file.lastModified())
+                    }, SQLiteDatabase.CONFLICT_IGNORE)
+                    val needsUpload = db.rawQuery("select storage_key from assets where id = ?", arrayOf(assetId)).use { a ->
+                        a.moveToFirst() && a.isNull(0)
+                    }
+                    // Existing pending rows stay queued. Successfully uploaded immutable segments are not re-queued.
+                    if (needsUpload) db.execSQL("insert or ignore into outbox(table_name, row_id) values ('assets', ?)", arrayOf(assetId))
+                }
+            }
+        }
+    }
+
+    private fun sha256(file: File): String = file.inputStream().use { input ->
+        val digest = MessageDigest.getInstance("SHA-256"); val buffer = ByteArray(8192)
+        while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun clearOutbox(table: String, rowId: String) { db.delete("outbox", "table_name = ? and row_id = ?", arrayOf(table, rowId)) }
+    fun meta(key: String): String? = db.rawQuery("select value from sync_meta where key = ?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else null }
+    fun setMeta(key: String, value: String) { db.execSQL("insert or replace into sync_meta(key, value) values (?, ?)", arrayOf(key, value)) }
+    /** Forgets pull watermarks so the next sync re-reads everything (used after signing into a different account). */
+    fun resetWatermarks() { db.delete("sync_meta", "key like 'pull.%'", null) }
+
+    private fun Cursor.toMap(): Map<String, Any?> = buildMap {
+        for (i in 0 until columnCount) put(getColumnName(i), when (getType(i)) {
+            Cursor.FIELD_TYPE_NULL -> null
+            Cursor.FIELD_TYPE_INTEGER -> getLong(i)
+            Cursor.FIELD_TYPE_FLOAT -> getDouble(i)
+            Cursor.FIELD_TYPE_BLOB -> getBlob(i)
+            else -> getString(i)
+        })
+    }
+
+    private fun str(r: JSONObject, key: String): String? = if (r.isNull(key)) null else r.getString(key)
+    private fun bytes(r: JSONObject, key: String): ByteArray? = str(r, key)?.let { unhex(it) }
+    /** A present ciphertext is required to authenticate/decrypt; only a missing/JSON-null value is nullable. */
+    private fun decText(k: ByteArray, r: JSONObject, key: String): String? = bytes(r, key)?.let { Crypto.decryptText(k, it) }
+    private fun msOrNull(r: JSONObject, key: String): Long? = str(r, key)?.let { ms(it) }
+
+    private fun queryComponent(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
+
+    private fun imageExtension(bytes: ByteArray): String = when {
+        bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4e.toByte() && bytes[3] == 0x47.toByte() -> "png"
+        bytes.size >= 3 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() -> "jpg"
+        bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
+        else -> "img"
+    }
+
+    companion object {
+        private const val TAG = "SyncEngine"
+        private const val PAGE = 500
+        private val ASSET_EXTENSIONS = listOf("pdf", "jpg", "png", "webp", "img", "audio")
+        /** Parent tables first so foreign keys resolve on pull. */
+        val TABLES = listOf(
+            "assets", "folders", "tags", "notebooks", "pages", "split_pairs", "recordings", "notebook_tags",
+            "ink_timestamps", "audio_markers", "stroke_batches", "text_blocks", "page_images", "recognition", "pdf_marks",
+        )
+
+        fun iso(ms: Long): String = Instant.ofEpochMilli(ms).toString()
+        fun ms(iso: String): Long = try { Instant.parse(iso).toEpochMilli() } catch (e: DateTimeParseException) {
+            // PostgREST emits "+00:00" offsets and microseconds; Instant.parse handles offsets, so only trim sub-millis noise.
+            java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+        }
+        private const val HEX = "0123456789abcdef"
+        fun hex(b: ByteArray): String { val sb = StringBuilder("\\x"); for (x in b) { val v = x.toInt() and 0xff; sb.append(HEX[v ushr 4]).append(HEX[v and 0xf]) }; return sb.toString() }
+        fun unhex(s: String): ByteArray {
+            val h = if (s.startsWith("\\x")) s.substring(2) else s
+            require(h.length % 2 == 0) { "invalid ciphertext encoding" }
+            return ByteArray(h.length / 2) { i ->
+                val hi = Character.digit(h[2 * i], 16)
+                val lo = Character.digit(h[2 * i + 1], 16)
+                require(hi >= 0 && lo >= 0) { "invalid ciphertext encoding" }
+                ((hi shl 4) + lo).toByte()
+            }
+        }
+    }
+}

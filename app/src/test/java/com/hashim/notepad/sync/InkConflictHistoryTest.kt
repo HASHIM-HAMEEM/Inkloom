@@ -1,0 +1,118 @@
+package com.hashim.notepad.sync
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.hashim.notepad.data.InkHistoryStore
+import com.hashim.notepad.data.NotePadRepository
+import com.hashim.notepad.data.PageKind
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.random.Random
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35], application = android.app.Application::class)
+class InkConflictHistoryTest {
+    private lateinit var context: Context
+    private lateinit var repo: NotePadRepository
+    private val key = Random(71).nextBytes(32)
+
+    @Before fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        NotePadRepository::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        context.deleteDatabase("notepad.db")
+        repo = NotePadRepository.get(context)
+    }
+
+    @Test fun offlineEditsAreRecoverableAndRestoreKeepsNonzeroLayer() = runBlocking {
+        val page = repo.addPage(repo.createNotebook("history", null), PageKind.BLANK)
+        val store = InkHistoryStore(repo)
+        val first = byteArrayOf(1, 2, 3)
+        val second = byteArrayOf(7, 8, 9)
+        repo.saveStrokes(page, first, 3, layer = 2)
+        repo.saveStrokes(page, second, 3, layer = 2)
+        val beforeRestore = store.revisions(page)
+        assertTrue(beforeRestore.any { it.layer == 2 && it.data.contentEquals(first) })
+        val old = beforeRestore.first { it.layer == 2 && it.data.contentEquals(first) }
+        store.restore(page, old.id)
+        assertArrayEquals(first, repo.loadStrokes(page, layer = 2))
+        val afterRestore = store.revisions(page)
+        assertTrue(afterRestore.any { it.layer == 2 && it.source == "restore-current" && it.data.contentEquals(second) })
+        assertTrue(afterRestore.any { it.layer == 2 && it.source == "restore-result" && it.data.contentEquals(first) })
+    }
+
+    @Test fun newerRemoteReplacementJournalsLocalVersionBeforeApply() = runBlocking {
+        val page = repo.addPage(repo.createNotebook("concurrent", null), PageKind.BLANK)
+        val local = byteArrayOf(4, 5)
+        val remote = byteArrayOf(6, 7, 8)
+        repo.saveStrokes(page, local, 2, layer = 3)
+        val remoteRow = JSONObject().apply {
+            put("id", "remote-row")
+            put("page_id", page)
+            put("layer", 3)
+            put("revision", 2)
+            put("stroke_count", 3)
+            put("data_enc", SyncEngine.hex(Crypto.encrypt(key, remote)))
+            put("updated_at", "2099-01-01T00:00:00Z")
+        }
+        SyncEngine(context, repo, AuthManager(context)) { key }.applyRemote("stroke_batches", remoteRow, key, "test-token")
+        assertArrayEquals(remote, repo.loadStrokes(page, layer = 3))
+        assertTrue(InkHistoryStore(repo).revisions(page).any { it.layer == 3 && it.data.contentEquals(local) })
+    }
+
+    @Test fun migrationIsAdditiveOwnerScopedAndCursorStable() {
+        val path = sequenceOf(
+            Path.of("backend/supabase/migrations/0009_ink_history.sql"),
+            Path.of("../backend/supabase/migrations/0009_ink_history.sql"),
+            Path.of("../../backend/supabase/migrations/0009_ink_history.sql"),
+        ).first { Files.isRegularFile(it) }
+        val sql = Files.readString(path)
+        assertTrue(sql.contains("create table if not exists public.ink_history"))
+        assertTrue(sql.contains("alter table public.ink_history enable row level security"))
+        assertTrue(sql.contains("auth.uid() = user_id"))
+        assertTrue(sql.contains("captured_at desc, id desc"))
+        assertTrue(sql.contains("before update or delete on public.stroke_batches"))
+        assertTrue(sql.contains("old.data_enc"))
+        assertTrue(sql.contains("security definer"))
+        assertTrue(sql.contains("set search_path = pg_catalog, public"))
+        assertTrue(sql.contains("ink_history_append_only"))
+        assertTrue(sql.contains("ink_history is append-only"))
+        assertTrue(sql.contains("pg_trigger_depth() > 1"))
+        assertTrue(sql.contains("old.page_id is distinct from new.page_id"))
+        assertTrue(sql.contains("old.layer is distinct from new.layer"))
+        assertTrue(sql.contains("old.user_id is distinct from new.user_id"))
+        assertTrue(sql.contains("revoke all on function public.capture_stroke_batch_revision()"))
+    }
+
+    @Test fun localHistoryPagingIsKeysetStableAndRemoteRowsAreIdempotent() = runBlocking {
+        val page = repo.addPage(repo.createNotebook("paging", null), PageKind.BLANK)
+        val db = repo.helper.writableDatabase
+        repeat(3) { index ->
+            InkHistoryStore.record(db, page, layer = index, revision = 1, strokeCount = 1,
+                data = byteArrayOf(index.toByte()), updatedAt = index.toLong(), source = "test", capturedAt = 10_000L)
+        }
+        val store = InkHistoryStore(repo)
+        val first = store.revisionsPage(page, limit = 2)
+        assertEquals(2, first.revisions.size)
+        assertTrue(first.hasMore)
+        val second = store.revisionsPage(page, limit = 2, cursor = first.nextCursor)
+        assertEquals(1, second.revisions.size)
+        assertTrue(first.revisions.map { it.id }.intersect(second.revisions.map { it.id }.toSet()).isEmpty())
+        InkHistoryStore.recordRemote(db, "remote-id", page, layer = 4, revision = 8, strokeCount = 2,
+            data = byteArrayOf(8, 9), updatedAt = 12, capturedAt = 12, source = "server-overwrite")
+        InkHistoryStore.recordRemote(db, "remote-id", page, layer = 4, revision = 8, strokeCount = 2,
+            data = byteArrayOf(8, 9), updatedAt = 12, capturedAt = 12, source = "server-overwrite")
+        val count = db.rawQuery("select count(*) from ink_history where id = ?", arrayOf("remote-id")).use { it.moveToFirst(); it.getInt(0) }
+        assertEquals(1, count)
+        assertEquals(4, store.revisions(page, 20).first { it.id == "remote-id" }.layer)
+    }
+}

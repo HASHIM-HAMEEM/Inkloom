@@ -1,0 +1,7 @@
+# Copy this file to local.properties (ignored by Git), then fill your SDK path
+# and public client key from your project's Supabase API settings.
+# NEVER use a service_role or secret/admin key in an Android client.
+# The delivered APK is already configured for the verified project below.
+sdk.dir=/absolute/path/to/your/Android/sdk
+supabase.url=https://ohbvusdvqvneikzuulqw.supabase.co
+supabase.anonKey=YOUR_ENABLED_PUBLIC_ANON_KEY

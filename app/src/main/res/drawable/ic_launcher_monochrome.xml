@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon (monochrome) layer: page outline + ink loop, alpha only. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.4" android:fillColor="#00000000" android:strokeLineJoin="round"
+        android:pathData="M40,32 h27 a5,5 0 0 1 5,5 v39 a5,5 0 0 1 -5,5 h-27 a5,5 0 0 1 -5,-5 v-39 a5,5 0 0 1 5,-5 z"/>
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.6" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M47,68 C50,61 53,56 56,57 C59,58 56,66 53,68 C51,69.5 52,64 56,63 C60,62 61,69 64,67 C66,66 67,63 68,61"/>
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4" android:strokeLineCap="round"
+        android:pathData="M48,42 h18 M48,49 h12"/>
+</vector>
