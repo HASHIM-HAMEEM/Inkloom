@@ -69,6 +69,14 @@ object PdfRenderBitmapCache {
 /** Bounded ordering for the requests made when scrolling settles. */
 enum class PdfRenderPriority { VISIBLE, PREFETCH }
 
+/** Visible pages stay at reading resolution even while the viewport is moving. */
+internal fun pdfRenderScaleForPriority(priority: PdfRenderPriority, zoom: Float): Float =
+    when (priority) {
+        PdfRenderPriority.VISIBLE -> zoom.coerceIn(1f, 4f)
+        // Neighbors are a bounded warm-up; the visible request is always scheduled first.
+        PdfRenderPriority.PREFETCH -> 0.5f
+    }
+
 data class PdfRenderRequest(val pageIndex: Int, val priority: PdfRenderPriority)
 
 internal fun pdfRenderRequestPlan(

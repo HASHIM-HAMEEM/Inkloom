@@ -43,6 +43,22 @@ class PdfRenderCacheTest {
     }
 
     @Test
+    fun visibleRenderRequestsStaySharpDuringMovementWhilePrefetchRemainsBounded() {
+        assertEquals(1f, pdfRenderScaleForPriority(PdfRenderPriority.VISIBLE, 1f), 0f)
+        assertEquals(2.75f, pdfRenderScaleForPriority(PdfRenderPriority.VISIBLE, 2.75f), 0f)
+        assertEquals(1f, pdfRenderScaleForPriority(PdfRenderPriority.VISIBLE, 0.25f), 0f)
+        assertEquals(0.5f, pdfRenderScaleForPriority(PdfRenderPriority.PREFETCH, 3f), 0f)
+    }
+
+    @Test
+    fun lateLowerVariantCannotReplaceSharpVisibleContent() {
+        val sharp = Bitmap.createBitmap(1600, 1600, Bitmap.Config.ARGB_8888)
+        val lateLowerVariant = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888)
+
+        assertFalse(shouldReplacePdfBitmap(sharp, lateLowerVariant))
+    }
+
+    @Test
     fun cacheChoosesSharperVariantForSmallerRequestWithoutHidingSharpVariant() {
         val cache = PdfBitmapCache(maxBytes = 16 * 1024 * 1024)
         val low = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888)

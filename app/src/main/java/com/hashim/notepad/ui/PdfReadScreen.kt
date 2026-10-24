@@ -127,10 +127,10 @@ import com.hashim.notepad.pdf.PdfSelectionPointerType
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import com.hashim.notepad.pdf.PdfRenderPriority
 import com.hashim.notepad.pdf.pdfRenderRequestPlan
+import com.hashim.notepad.pdf.pdfRenderScaleForPriority
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -238,7 +238,6 @@ fun PdfReadScreen(
     var scrubValue by remember { mutableFloatStateOf(initialIndex.toFloat()) }
     var scrubbing by remember { mutableStateOf(false) }
     var backPage by remember { mutableStateOf<Int?>(null) }
-    var settledPages by remember { mutableStateOf(emptySet<Int>()) }
     var sidebarOpen by remember { mutableStateOf(false) }
     var sidebarTab by rememberSaveable { mutableStateOf(PageSidebarTab.PAGES) }
     var selectedAudioRecordingId by rememberSaveable(notebookId) { mutableStateOf<String?>(null) }
@@ -490,46 +489,69 @@ fun PdfReadScreen(
         val pagePaper = NotePadTheme.tokens.page
         val bookmarkColor = NotePadTheme.tokens.accent
         LaunchedEffect(listState, pages, pageWidth, maxHeight, fitPage, zoom, pagePaper, bookmarkColor) {
-            snapshotFlow { listState.isScrollInProgress }
+            suspend fun schedulePdfRenderPlan(
+                visible: Set<Int>,
+                current: Int,
+                maxPrefetchPages: Int,
+            ) {
+                if (visible.isEmpty() || current !in pages.indices) return
+                pdfRenderRequestPlan(
+                    pageCount = pages.size,
+                    currentIndex = current,
+                    visibleIndices = visible,
+                    maxPrefetchPages = maxPrefetchPages,
+                ).forEach { request ->
+                    val page = pages[request.pageIndex]
+                    val displayWidth = if (fitPage) {
+                        minOf(pageWidth, maxHeight * page.displayWidthPt / page.displayHeightPt)
+                    } else {
+                        pageWidth
+                    }
+                    val renderScale = pdfRenderScaleForPriority(request.priority, zoom)
+                    val widthPx = with(density) { (displayWidth * renderScale).roundToPx() }
+                    precomposeReadPage(
+                        context,
+                        repo,
+                        page,
+                        widthPx,
+                        pagePaper,
+                        bookmarkColor,
+                        request.priority,
+                    )
+                }
+            }
+
+            // Observe both scroll state and visible indices. LazyColumn can move through several
+            // pages while isScrollInProgress remains true; sharp work must be scheduled for each
+            // viewport, not deferred until the final idle transition.
+            snapshotFlow {
+                val layout = listState.layoutInfo
+                val visible = layout.visibleItemsInfo
+                    .map { it.index }
+                    .filter { it in pages.indices }
+                    .toSet()
+                val current = layout.visibleItemsInfo.maxByOrNull {
+                    minOf(it.offset + it.size, layout.viewportEndOffset) -
+                        maxOf(it.offset, layout.viewportStartOffset)
+                }?.index ?: -1
+                Triple(listState.isScrollInProgress, current, visible)
+            }
                 .distinctUntilChanged()
-                .collectLatest { scrolling ->
+                .collect { (scrolling, current, visible) ->
                     if (scrolling) {
-                        settledPages = emptySet()
                         // The bar hides only when the reader scrolls, never on a timer, so the
                         // first tap on an icon always lands on a visible, enabled control.
                         if (!scrubbing && selection == null && System.currentTimeMillis() - openedAt > 800) chromeVisible = false
+                        // Visible work is deliberately the only movement-time work. This keeps
+                        // the sharp queue responsive; bounded neighbor warm-up happens at idle.
+                        schedulePdfRenderPlan(visible, current, maxPrefetchPages = 0)
                     } else {
                         delay(150)
-                        val visible = listState.layoutInfo.visibleItemsInfo.map { it.index }.filter { it in pages.indices }.toSet()
-                        if (visible.isEmpty()) return@collectLatest
-                        val layout = listState.layoutInfo
-                        val current = layout.visibleItemsInfo.maxByOrNull {
-                            minOf(it.offset + it.size, layout.viewportEndOffset) -
-                                maxOf(it.offset, layout.viewportStartOffset)
-                        }?.index ?: return@collectLatest
-                        val renderPlan = pdfRenderRequestPlan(
-                            pageCount = pages.size,
-                            currentIndex = current,
-                            visibleIndices = visible,
-                            maxPrefetchPages = 2,
-                        )
-                        renderPlan.forEach { request ->
-                            val index = request.pageIndex
-                            val page = pages[index]
-                            val displayWidth = if (fitPage) minOf(pageWidth, maxHeight * page.displayWidthPt / page.displayHeightPt) else pageWidth
-                            val renderScale = if (request.priority == PdfRenderPriority.VISIBLE) zoom else 0.5f
-                            val widthPx = with(density) { (displayWidth * renderScale).roundToPx() }
-                            precomposeReadPage(
-                                context,
-                                repo,
-                                page,
-                                widthPx,
-                                pagePaper,
-                                bookmarkColor,
-                                request.priority,
-                            )
+                        // A new scroll can begin during the settling delay. In that case the
+                        // movement branch will schedule the latest viewport instead.
+                        if (!listState.isScrollInProgress) {
+                            schedulePdfRenderPlan(visible, current, maxPrefetchPages = 2)
                         }
-                        settledPages = visible
                     }
                 }
         }
@@ -728,13 +750,15 @@ fun PdfReadScreen(
                             }
                         },
                 ) {
-                    val renderScale = if (index in settledPages) zoom else 0.25f
                     PagePreview(
                         repo = repo,
                         page = page,
                         paperColor = pagePaper,
                         renderEnabled = true,
-                        renderScale = renderScale,
+                        // LazyColumn only composes the viewport plus a small bounded window;
+                        // every composed page therefore requests reading resolution, including
+                        // first-time and evicted pages encountered during a drag.
+                        renderScale = pdfRenderScaleForPriority(PdfRenderPriority.VISIBLE, zoom),
                         precomposedOnly = true,
                         modifier = Modifier.fillMaxSize(),
                     )
