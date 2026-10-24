@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -124,6 +125,7 @@ import com.hashim.notepad.pdf.PdfSelectionGesturePhase
 import com.hashim.notepad.pdf.PdfSelectionInputPolicy
 import com.hashim.notepad.pdf.PdfSelectionLoadToken
 import com.hashim.notepad.pdf.PdfSelectionPointerType
+import com.hashim.notepad.pdf.PdfSelectionGestureTracker
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import com.hashim.notepad.pdf.PdfRenderPriority
 import com.hashim.notepad.pdf.pdfRenderRequestPlan
@@ -251,9 +253,9 @@ fun PdfReadScreen(
     var draggingSelectionHandle by remember { mutableStateOf(false) }
     var selectionMagnifierPoint by remember { mutableStateOf<Offset?>(null) }
     val selectionLoadToken = remember { PdfSelectionLoadToken() }
-    var selectionGestureInProgress by remember { mutableStateOf(false) }
     var selectionPointerType by remember { mutableStateOf(PdfSelectionPointerType.UNKNOWN) }
     var selectionGesturePhase by remember { mutableStateOf(PdfSelectionGesturePhase.IDLE) }
+    var textHighlightingMode by rememberSaveable(notebookId) { mutableStateOf(false) }
     val selectionState = rememberUpdatedState(selection)
     val selectionPointerTypeState = rememberUpdatedState(selectionPointerType)
     var searchQuery by remember { mutableStateOf("") }
@@ -624,6 +626,7 @@ fun PdfReadScreen(
                     label = "reader-page-change",
                 )
                 var pageCoordinates by remember(page.id) { mutableStateOf<LayoutCoordinates?>(null) }
+                val gestureTracker = remember(page.id) { PdfSelectionGestureTracker() }
                 Box(
                     Modifier.width(
                         if (fitPage) minOf(pageWidth, maxHeight * page.displayWidthPt / page.displayHeightPt) else pageWidth,
@@ -631,13 +634,113 @@ fun PdfReadScreen(
                         .clip(RoundedCornerShape(4.dp))
                         .graphicsLayer { scaleX = pageFocus; scaleY = pageFocus }
                         .onGloballyPositioned { pageCoordinates = it }
-                        .pointerInput(page.id, page.rotation, marks, notebook?.language) {
+                        .pointerInput(page.id, page.rotation, marks, notebook?.language, textHighlightingMode) {
+                            if (textHighlightingMode) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val pointerType = selectionPointerTypeState.value
+                                    if (!PdfSelectionInputPolicy.acceptsDirectSelection(pointerType)) {
+                                        return@awaitEachGesture
+                                    }
+                                    val coordinates = pageCoordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
+                                    val directToken = selectionLoadToken.begin()
+                                    var initial: PdfReadSelection? = null
+                                    scope.launch {
+                                        val found = loadPdfSelectionAt(
+                                            context = context,
+                                            repo = repo,
+                                            page = page,
+                                            pageIndex = index,
+                                            pageCoordinates = coordinates,
+                                            point = down.position,
+                                            language = notebook?.language,
+                                        )
+                                        if (found != null && selectionLoadToken.isCurrent(directToken)) {
+                                            initial = found
+                                            selection = found
+                                            chromeVisible = true
+                                        }
+                                    }
+                                    var movingHandle: PdfSelectionHandle? = null
+                                    var fixedAnchor = 0
+                                    var consumedDown = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.size >= 2) {
+                                            selectionLoadToken.invalidate()
+                                            gestureTracker.cancel()
+                                            selectionGesturePhase = PdfSelectionGesturePhase.CANCELED
+                                            return@awaitEachGesture
+                                        }
+                                        val change = event.changes.firstOrNull() ?: break
+                                        val anchor = initial
+                                        if (anchor != null && !consumedDown) {
+                                            change.consume()
+                                            consumedDown = true
+                                            fixedAnchor = anchor.start
+                                        }
+                                        if (change.positionChanged()) {
+                                            val current = selectionState.value ?: anchor ?: continue
+                                            val layer = current.layer ?: break
+                                            val textPoint = pagePointForText(change.position, coordinates, page)
+                                            val toleranceY = page.displayHeightPt * 12f / coordinates.size.height
+                                            val targetOffset = layer.nearestBoundaryOffset(
+                                                textPoint.x,
+                                                textPoint.y,
+                                                toleranceY,
+                                            ) ?: continue
+                                            if (movingHandle == null) {
+                                                when {
+                                                    targetOffset > current.end -> {
+                                                        movingHandle = PdfSelectionHandle.END
+                                                        fixedAnchor = current.start
+                                                    }
+                                                    targetOffset < current.start -> {
+                                                        movingHandle = PdfSelectionHandle.START
+                                                        fixedAnchor = current.end
+                                                    }
+                                                }
+                                            }
+                                            val handle = movingHandle
+                                            val targetRange = if (handle == null) null else if (current.ocrWordOnly) {
+                                                PdfWordSnap.ocrWordBoundary(
+                                                    layer = layer,
+                                                    x = textPoint.x,
+                                                    y = textPoint.y,
+                                                    toleranceX = page.displayWidthPt * 4f / coordinates.size.width,
+                                                    toleranceY = toleranceY,
+                                                    handle = handle,
+                                                    anchorOffset = fixedAnchor,
+                                                    locale = Locale.forLanguageTag(notebook?.language ?: "und"),
+                                                )
+                                            } else {
+                                                PdfWordSnap.rangeForHandle(
+                                                    anchorOffset = fixedAnchor,
+                                                    targetOffset = targetOffset,
+                                                    handle = handle,
+                                                )
+                                            }
+                                            if (targetRange != null) {
+                                                selection = current.copy(
+                                                    start = targetRange.start,
+                                                    end = targetRange.end,
+                                                    text = layer.text.substring(targetRange.start, targetRange.end),
+                                                    rects = layer.rectsForRange(targetRange.start, targetRange.end),
+                                                )
+                                                chromeVisible = true
+                                            }
+                                            change.consume()
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
+                            } else {
                                 detectTapGestures(
                                 onLongPress = { point ->
                                     if (!PdfSelectionInputPolicy.acceptsHoldSelection(selectionPointerTypeState.value)) {
                                         return@detectTapGestures
                                     }
-                                    selectionGestureInProgress = true
+                                    gestureTracker.hold(System.currentTimeMillis())
                                     selectionGesturePhase = PdfSelectionGesturePhase.HELD
                                     val loadToken = selectionLoadToken.begin()
                                     scope.launch {
@@ -707,19 +810,23 @@ fun PdfReadScreen(
                                     }
                                 },
                             )
+                            }
                         }
                         .pointerInteropFilter { event ->
                             when (event.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
                                     selectionPointerType = PdfSelectionInputPolicy.pointerType(event.getToolType(0))
-                                    selectionGesturePhase = if (
-                                        PdfSelectionInputPolicy.acceptsHoldSelection(selectionPointerType)
-                                    ) {
-                                        PdfSelectionGesturePhase.PRESSED
-                                    } else {
-                                        PdfSelectionGesturePhase.CANCELED
-                                    }
-                                    selectionGestureInProgress = false
+                                    gestureTracker.down(selectionPointerType, event.x, event.y, event.eventTime)
+                                    selectionGesturePhase = gestureTracker.phase
+                                    false
+                                }
+                                MotionEvent.ACTION_MOVE -> {
+                                    selectionGesturePhase = gestureTracker.advance(event.x, event.y, event.eventTime)
+                                    false
+                                }
+                                MotionEvent.ACTION_POINTER_DOWN -> {
+                                    selectionGesturePhase = gestureTracker.cancel()
+                                    selectionLoadToken.invalidate()
                                     false
                                 }
                                 MotionEvent.ACTION_UP -> {
@@ -728,13 +835,9 @@ fun PdfReadScreen(
                                     } else {
                                         selectionPointerType
                                     }
-                                    val phase = if (selectionGestureInProgress) {
-                                        PdfSelectionGesturePhase.COMPLETED
-                                    } else {
-                                        PdfSelectionGesturePhase.TAP
-                                    }
+                                    val phase = gestureTracker.up(event.eventTime)
                                     selectionGesturePhase = phase
-                                    if (PdfSelectionInputPolicy.entersWritingOnTap(pointer, phase, selection != null)) {
+                                    if (PdfSelectionInputPolicy.entersWritingOnTap(pointer, phase, selection != null, textHighlightingMode)) {
                                         onWrite(page.id)
                                         true
                                     } else {
@@ -742,8 +845,8 @@ fun PdfReadScreen(
                                     }
                                 }
                                 MotionEvent.ACTION_CANCEL -> {
-                                    selectionGesturePhase = PdfSelectionGesturePhase.CANCELED
-                                    selectionGestureInProgress = false
+                                    selectionGesturePhase = gestureTracker.cancel()
+                                    selectionLoadToken.invalidate()
                                     false
                                 }
                                 else -> false
@@ -1035,9 +1138,29 @@ fun PdfReadScreen(
                                 )
                             }
                             ToolCell(AppIcons.Edit, "Write on current page", onClick = { onWrite(pages.getOrNull(currentIndex)?.id ?: startPageId) })
+                            ToolCell(
+                                AppIcons.ScanText,
+                                "Select text to highlight",
+                                selected = textHighlightingMode,
+                                onClick = {
+                                    textHighlightingMode = !textHighlightingMode
+                                    closeSelection()
+                                    chromeVisible = true
+                                },
+                            )
                             Box {
                         ToolCell(AppIcons.MoreVertical, "More", onClick = { showMenu = true })
                         AppMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            AppMenuItem(
+                                if (textHighlightingMode) "Exit text highlighting mode" else "Select text to highlight",
+                                onClick = {
+                                    textHighlightingMode = !textHighlightingMode
+                                    closeSelection()
+                                    chromeVisible = true
+                                    showMenu = false
+                                },
+                                icon = AppIcons.ScanText,
+                            )
                             if (compactBar) {
                                 AppMenuItem("Pages and contents", onClick = { showMenu = false; toggleSidebar(PageSidebarTab.PAGES) }, icon = AppIcons.List)
                                 AppMenuItem("Saved marks", onClick = { showMenu = false; toggleSidebar(PageSidebarTab.MARKS) }, icon = AppIcons.Bookmark)
@@ -1518,6 +1641,51 @@ private fun selectionHandlePath(anchor: Offset, radius: Float, outwardX: Float) 
         centerY - radius * 0.55f,
     )
     close()
+}
+
+private suspend fun loadPdfSelectionAt(
+    context: Context,
+    repo: NotePadRepository,
+    page: Page,
+    pageIndex: Int,
+    pageCoordinates: LayoutCoordinates,
+    point: Offset,
+    language: String?,
+): PdfReadSelection? {
+    val assetId = page.assetId ?: return null
+    val asset = repo.asset(assetId) ?: return null
+    if (!pageCoordinates.isAttached || pageCoordinates.size.width <= 0 || pageCoordinates.size.height <= 0) return null
+    val textPoint = pagePointForText(point, pageCoordinates, page)
+    val pdfIndex = page.pdfPageIndex ?: pageIndex
+    val ocrWords = repo.ocrWords(page.id)
+    return withContext(PdfiumDispatcher.dispatcher) {
+        PdfSourceCache.withSource(context, File(asset.localPath), PdfPasswordVault(context).read(asset.id)) { source ->
+            val text = loadPdfTextLayer(context, asset.id, pdfIndex, { ocrWords }) {
+                source.textGeometry(pdfIndex)
+            }
+            val charIndex = PdfWordSnap.nearestCharacterIndex(
+                text,
+                textPoint.x,
+                textPoint.y,
+                page.displayWidthPt * 4f / pageCoordinates.size.width,
+                page.displayHeightPt * 12f / pageCoordinates.size.height,
+            ) ?: return@withSource null
+            val range = PdfWordSnap.wordRange(
+                text.text,
+                charIndex,
+                Locale.forLanguageTag(language ?: "und"),
+            ) ?: return@withSource null
+            PdfReadSelection(
+                page.id,
+                range.start,
+                range.end,
+                text.text.substring(range.start, range.end),
+                text.rectsForRange(range.start, range.end),
+                layer = text,
+                ocrWordOnly = ocrWords.isNotEmpty(),
+            )
+        }
+    }
 }
 
 private fun saveSelection(

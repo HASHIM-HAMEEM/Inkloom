@@ -13,9 +13,10 @@ enum class PdfSelectionPointerType {
 }
 
 /**
- * Reader selection policy is deliberately separate from PDF rendering. A finger or stylus may
- * select text after a hold; a short stylus tap remains available to enter the writing workspace.
- * Eraser input is never reinterpreted as text selection.
+ * Reader selection policy is deliberately separate from PDF rendering. In the default reader a
+ * finger or stylus may select text after a hold; the explicit text-highlighting mode also allows
+ * finger/stylus tap-and-drag selection without a hold. Eraser input is never reinterpreted as text
+ * selection.
  */
 internal object PdfSelectionInputPolicy {
     fun pointerType(toolType: Int): PdfSelectionPointerType = when (toolType) {
@@ -36,13 +37,25 @@ internal object PdfSelectionInputPolicy {
         -> false
     }
 
-    /** Keep the existing intentional stylus-tap shortcut, but never steal a hold or drag. */
+    fun acceptsDirectSelection(pointerType: PdfSelectionPointerType): Boolean = when (pointerType) {
+        PdfSelectionPointerType.FINGER,
+        PdfSelectionPointerType.STYLUS,
+        -> true
+        PdfSelectionPointerType.MOUSE,
+        PdfSelectionPointerType.ERASER,
+        PdfSelectionPointerType.UNKNOWN,
+        -> false
+    }
+
+    /** Keep the existing intentional stylus-tap shortcut, but never steal a hold, drag, or mode. */
     fun entersWritingOnTap(
         pointerType: PdfSelectionPointerType,
         gesture: PdfSelectionGesturePhase,
         hasSelection: Boolean,
+        textHighlightingMode: Boolean = false,
     ): Boolean = pointerType == PdfSelectionPointerType.STYLUS &&
         gesture == PdfSelectionGesturePhase.TAP &&
+        !textHighlightingMode &&
         !hasSelection
 }
 
@@ -94,6 +107,13 @@ internal class PdfSelectionGestureTracker(
             phase = PdfSelectionGesturePhase.CANCELED
         } else if (phase == PdfSelectionGesturePhase.HELD && movedBeyondSlop(x, y)) {
             phase = PdfSelectionGesturePhase.DRAGGING
+        }
+        return phase
+    }
+
+    fun hold(atMs: Long): PdfSelectionGesturePhase {
+        if (phase == PdfSelectionGesturePhase.PRESSED && atMs - downAtMs >= holdTimeoutMs) {
+            phase = PdfSelectionGesturePhase.HELD
         }
         return phase
     }

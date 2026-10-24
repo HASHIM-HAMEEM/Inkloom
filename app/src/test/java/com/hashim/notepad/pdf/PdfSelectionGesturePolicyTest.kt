@@ -35,6 +35,7 @@ class PdfSelectionGesturePolicyTest {
         gesture.down(PdfSelectionPointerType.STYLUS, 20f, 30f, 100L)
         gesture.advance(20f, 30f, 600L)
         assertEquals(PdfSelectionGesturePhase.CANCELED, gesture.cancel())
+        assertEquals(PdfSelectionGesturePhase.CANCELED, gesture.up(700L))
         assertFalse(
             PdfSelectionInputPolicy.entersWritingOnTap(
                 PdfSelectionPointerType.STYLUS,
@@ -42,6 +43,14 @@ class PdfSelectionGesturePolicyTest {
                 hasSelection = false,
             ),
         )
+    }
+
+    @Test
+    fun directModeAcceptsFingerAndStylusButNotEraserOrUnknown() {
+        assertTrue(PdfSelectionInputPolicy.acceptsDirectSelection(PdfSelectionPointerType.FINGER))
+        assertTrue(PdfSelectionInputPolicy.acceptsDirectSelection(PdfSelectionPointerType.STYLUS))
+        assertFalse(PdfSelectionInputPolicy.acceptsDirectSelection(PdfSelectionPointerType.ERASER))
+        assertFalse(PdfSelectionInputPolicy.acceptsDirectSelection(PdfSelectionPointerType.UNKNOWN))
     }
 
     @Test
@@ -71,6 +80,14 @@ class PdfSelectionGesturePolicyTest {
                 PdfSelectionPointerType.STYLUS,
                 PdfSelectionGesturePhase.COMPLETED,
                 hasSelection = false,
+            ),
+        )
+        assertFalse(
+            PdfSelectionInputPolicy.entersWritingOnTap(
+                PdfSelectionPointerType.STYLUS,
+                PdfSelectionGesturePhase.TAP,
+                hasSelection = false,
+                textHighlightingMode = true,
             ),
         )
     }
