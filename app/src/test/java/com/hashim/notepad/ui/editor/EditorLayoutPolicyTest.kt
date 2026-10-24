@@ -70,4 +70,40 @@ class EditorLayoutPolicyTest {
             assertTrue("y for $dock", position.y in 0..688)
         }
     }
+
+    @Test
+    fun collapsedRestoreControlStaysReachableInKeyboardSizedWindow() {
+        val position = EditorLayoutPolicy.collapsedRestoreOffset(
+            containerWidthPx = 411,
+            containerHeightPx = 420,
+            controlSizePx = 48,
+            systemTopPx = 24,
+            systemBottomPx = 18,
+            gapPx = 12,
+            headerHeightPx = 56,
+            dock = EditorToolbarDock.BOTTOM,
+        )
+
+        assertEquals(181, position.x)
+        assertEquals(342, position.y)
+        assertTrue(position.y + 48 <= 420 - 18)
+    }
+
+    @Test
+    fun collapsedRestoreControlClearsHeaderOnTopDock() {
+        val position = EditorLayoutPolicy.collapsedRestoreOffset(
+            containerWidthPx = 891,
+            containerHeightPx = 411,
+            controlSizePx = 48,
+            systemTopPx = 24,
+            systemBottomPx = 0,
+            gapPx = 12,
+            headerHeightPx = 56,
+            dock = EditorToolbarDock.TOP,
+        )
+
+        assertEquals(421, position.x)
+        assertEquals(92, position.y)
+        assertTrue(position.y >= 24 + 56 + 12)
+    }
 }

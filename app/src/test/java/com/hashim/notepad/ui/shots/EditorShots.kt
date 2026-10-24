@@ -30,6 +30,24 @@ class EditorPhoneShots : RealAppShotsBase() {
         rule.tapDesc("More tools")
         rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
     }
+    @Test fun editor_phone_tool_dock_collapses_and_restores() {
+        rule.app(); rule.tap("Cell Biology")
+        rule.tapDesc("Minimize writing tools")
+        check(rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
+            "whole writing dock should be removed while collapsed"
+        }
+        rule.onAllNodesWithContentDescription("Show writing tools", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Back", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Open pages and contents", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Open bookmarked pages", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Record lecture audio", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        capture("Editor_phone_tool_dock_collapsed")
+        rule.tapDesc("Show writing tools")
+        rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.tapDesc("More tools")
+        rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        capture("Editor_phone_tool_dock_restored")
+    }
     @Test fun editor_pen_picker() {
         rule.app(); rule.tap("Cell Biology"); rule.tapDesc("Fountain"); capture("Editor_pen_picker")
     }
@@ -89,6 +107,16 @@ class EditorLandscapeShots : RealAppShotsBase() {
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Cell Biology"))
         rule.tap("Cell Biology"); capture("Editor_phone_landscape")
     }
+    @Test fun editor_landscape_tool_dock_restore_is_reachable() {
+        rule.app()
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Cell Biology"))
+        rule.tap("Cell Biology")
+        rule.tapDesc("Minimize writing tools")
+        rule.onAllNodesWithContentDescription("Show writing tools", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.tapDesc("Show writing tools")
+        rule.onAllNodesWithContentDescription("Eraser", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        capture("Editor_landscape_tool_dock_restored")
+    }
     @Test fun recording_quality_landscape() {
         rule.app()
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Cell Biology"))
@@ -115,6 +143,20 @@ class EditorTabletShots : RealAppShotsBase() {
         rule.onAllNodesWithContentDescription("Drag toolbar", useUnmergedTree = true).onFirst().assertIsDisplayed()
         rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).onFirst().assertIsDisplayed()
         rule.onAllNodesWithContentDescription("Eraser", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
+    }
+    @Test fun editor_tablet_tool_dock_collapses_without_losing_header_routes() {
+        rule.app(); rule.tap("Cell Biology"); awaitTools()
+        rule.tapDesc("Minimize writing tools")
+        check(rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
+            "whole writing dock should be removed while collapsed"
+        }
+        rule.onAllNodesWithContentDescription("Show writing tools", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Back", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Record lecture audio", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        capture("Editor_tablet_tool_dock_collapsed")
+        rule.tapDesc("Show writing tools")
+        awaitTools()
         rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
     }
     @Test fun recording_quality_tablet() {
@@ -148,6 +190,13 @@ class EditorKeyboardInsetsShots : RealAppShotsBase() {
         rule.onAllNodesWithContentDescription("Back", useUnmergedTree = true).onFirst().assertIsDisplayed()
         rule.onAllNodesWithContentDescription("Eraser", useUnmergedTree = true).onFirst().assertIsDisplayed()
         capture("Editor_phone_keyboard_insets")
+    }
+    @Test fun editor_keyboard_insets_keep_collapsed_restore_reachable() {
+        rule.app(); rule.tap("Cell Biology")
+        rule.tapDesc("Minimize writing tools")
+        rule.onAllNodesWithContentDescription("Show writing tools", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.tapDesc("Show writing tools")
+        rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).onFirst().assertIsDisplayed()
     }
 }
 

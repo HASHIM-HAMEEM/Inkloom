@@ -55,4 +55,30 @@ object EditorLayoutPolicy {
         }
         return EditorToolbarOffset(x, y.coerceIn(0, maxY))
     }
+
+    /**
+     * Position the compact restore affordance using the same safe area as the full dock.
+     * This keeps a collapsed dock reachable when the available height changes (landscape or an
+     * IME/keyboard inset) instead of relying on a stale offset.
+     */
+    fun collapsedRestoreOffset(
+        containerWidthPx: Int,
+        containerHeightPx: Int,
+        controlSizePx: Int,
+        systemTopPx: Int,
+        systemBottomPx: Int,
+        gapPx: Int,
+        headerHeightPx: Int,
+        dock: EditorToolbarDock,
+    ): EditorToolbarOffset = dockedOffset(
+        containerWidthPx = containerWidthPx,
+        containerHeightPx = containerHeightPx,
+        toolbarWidthPx = controlSizePx,
+        toolbarHeightPx = controlSizePx,
+        systemTopPx = systemTopPx,
+        systemBottomPx = systemBottomPx,
+        gapPx = gapPx,
+        headerHeightPx = headerHeightPx,
+        dock = dock,
+    )
 }

@@ -370,6 +370,7 @@ fun EditorScreen(
     var rulerVisible by remember { mutableStateOf(false) }
     var stylusConfirmation by remember { mutableStateOf<String?>(null) }
     var drawingActive by remember { mutableStateOf(false) }
+    var toolbarCollapsed by rememberSaveable { mutableStateOf(false) }
     var toolbarAutoHidden by remember { mutableStateOf(false) }
     var toolbarSize by remember { mutableStateOf(IntSize.Zero) }
     var toolbarPositionReady by remember { mutableStateOf(false) }
@@ -786,6 +787,7 @@ fun EditorScreen(
     var highlighterPopover by remember { mutableStateOf(false) }
     var tapePopover by remember { mutableStateOf(false) }
     var morePop by remember { mutableStateOf(false) }
+    var moreToolsPopover by remember { mutableStateOf(false) }
     var showVersionHistorySheet by remember(pageId) { mutableStateOf(false) }
     var showVersionHistoryHookNotice by remember { mutableStateOf(false) }
     fun addFavorite(toolType: InkTool, penType: PenType, settings: ToolBrushSettings) {
@@ -1013,7 +1015,7 @@ fun EditorScreen(
             else -> sideToolbarClearance
         }
         val dockSafeTopPx = safeTopPx + with(density) { topToolbarClearance.roundToPx() }
-        val chromeInsetPx = if (toolbarEdge == EditorToolbarEdge.TOP && toolbarSize.height > 0) {
+        val chromeInsetPx = if (!toolbarCollapsed && toolbarEdge == EditorToolbarEdge.TOP && toolbarSize.height > 0) {
             dockSafeTopPx + toolbarSize.height + toolbarGapPx
         } else {
             safeTopPx + with(density) { 48.dp.roundToPx() }
@@ -1046,6 +1048,24 @@ fun EditorScreen(
             )
             return IntOffset(position.x, position.y)
         }
+
+        val restoreControlSizePx = with(density) { 48.dp.roundToPx() }
+        val restoreDock = when (toolbarEdge) {
+            EditorToolbarEdge.TOP -> EditorToolbarDock.TOP
+            EditorToolbarEdge.BOTTOM -> EditorToolbarDock.BOTTOM
+            EditorToolbarEdge.START -> EditorToolbarDock.START
+            EditorToolbarEdge.END -> EditorToolbarDock.END
+        }
+        val restorePosition = EditorLayoutPolicy.collapsedRestoreOffset(
+            containerWidthPx = containerWidthPx,
+            containerHeightPx = containerHeightPx,
+            controlSizePx = restoreControlSizePx,
+            systemTopPx = safeTopPx,
+            systemBottomPx = navigationBarPx,
+            gapPx = toolbarGapPx,
+            headerHeightPx = with(density) { EDITOR_HEADER_HEIGHT.roundToPx() },
+            dock = restoreDock,
+        )
 
         fun toolbarEdgeForRelease(position: Offset): EditorToolbarEdge = when {
             position.x < containerWidthPx * 0.18f -> EditorToolbarEdge.START
@@ -1117,7 +1137,6 @@ fun EditorScreen(
             },
         )
 
-        var moreToolsPopover by remember { mutableStateOf(false) }
         val shelfTools: @Composable () -> Unit = {
             val penTypes = listOf(PenType.BALLPOINT, PenType.PENCIL, PenType.FOUNTAIN, PenType.MARKER, PenType.CALLIGRAPHY)
             val currentPenSettings = penSettings[pen] ?: ToolBrushSettings(0xFF000000.toInt(), 2.5f, pen.defaultOpacity())
@@ -1364,7 +1383,7 @@ fun EditorScreen(
                 translationX = toolbarShiftXPx
                 translationY = toolbarShiftYPx
             }
-        Surface(
+        if (!toolbarCollapsed) Surface(
             modifier = toolbarPanelModifier,
             shape = RoundedCornerShape(if (verticalToolbar) TOOL_PILL_HEIGHT / 2 else 18.dp),
             color = t.surface,
@@ -1409,6 +1428,20 @@ fun EditorScreen(
                                 toolbarDragging = false
                             }
                         },
+                    )
+                    AppIconButton(
+                        AppIcons.Minimize,
+                        "Minimize writing tools",
+                        onClick = {
+                            toolbarCollapsed = true
+                            penPopover = null
+                            highlighterPopover = false
+                            tapePopover = false
+                            colorPop = false
+                            moreToolsPopover = false
+                        },
+                        size = 48.dp,
+                        glyphSize = 18.dp,
                     )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) { shelfTools() }
                     Box(
@@ -1470,6 +1503,20 @@ fun EditorScreen(
                             }
                         },
                     )
+                    AppIconButton(
+                        AppIcons.Minimize,
+                        "Minimize writing tools",
+                        onClick = {
+                            toolbarCollapsed = true
+                            penPopover = null
+                            highlighterPopover = false
+                            tapePopover = false
+                            colorPop = false
+                            moreToolsPopover = false
+                        },
+                        size = 48.dp,
+                        glyphSize = 18.dp,
+                    )
                     if (!twoRowToolbar && toolbarEdge == EditorToolbarEdge.BOTTOM) {
                         pageControls()
                         brushSummary()
@@ -1519,6 +1566,16 @@ fun EditorScreen(
                 }
                 }
             }
+        }
+
+        if (toolbarCollapsed) {
+            PillIconButton(
+                AppIcons.Expand,
+                "Show writing tools",
+                modifier = Modifier.offset { IntOffset(restorePosition.x, restorePosition.y) },
+                tint = toolbarContentColor,
+                onClick = { toolbarCollapsed = false },
+            )
         }
 
         if (toolbarDragging) {
@@ -1593,19 +1650,23 @@ fun EditorScreen(
                     tint = toolbarContentColor,
                     glyphSize = 22.dp,
                 )
-                Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
-                    Text(
-                        notebook?.title ?: "Notebook",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = t.ink,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        if (pages.isEmpty()) "No pages" else "Page ${index + 1} of ${pages.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = t.ink3,
-                    )
+                if (toolbarCollapsed) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
+                        Text(
+                            notebook?.title ?: "Notebook",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = t.ink,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (pages.isEmpty()) "No pages" else "Page ${index + 1} of ${pages.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.ink3,
+                        )
+                    }
                 }
                 AppIconButton(
                     AppIcons.List,
