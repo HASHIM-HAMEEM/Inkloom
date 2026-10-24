@@ -348,8 +348,10 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
     private var resizeStrokeIndices: List<Int> = emptyList()
     private var moveLastX = 0f
     private var moveLastY = 0f
+    private var imageObjectEditMode = false
     var onSelectionChanged: ((Boolean) -> Unit)? = null
     var onSelectionBoundsChanged: ((RectF?) -> Unit)? = null
+    var onImageObjectEditModeChanged: ((Boolean) -> Unit)? = null
     private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1E5EFF.toInt(); style = Paint.Style.STROKE; strokeWidth = 2f; pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f) }
     private val selectionFill = Paint().apply { color = 0x141E5EFF; style = Paint.Style.FILL }
     private val selectionHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); style = Paint.Style.FILL }
@@ -871,6 +873,10 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
 
     fun setPageImages(pageId: String, images: List<PageImage>) {
         if (imagePageId != pageId) {
+            if (imageObjectEditMode) {
+                imageObjectEditMode = false
+                onImageObjectEditModeChanged?.invoke(false)
+            }
             imageBitmaps.clear()
             imagePageId = pageId
         }
@@ -902,10 +908,42 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         snapshot()
         pageImages = pageImages + image
         setPageImages(image.pageId, pageImages)
-        selectPageImage(image)
+        enterImageObjectEditMode(image.id)
         strokeLayer.invalidate()
         notifyPageImagesChanged()
     }
+
+    /**
+     * Enters an object-only interaction mode for an image. The current drawing tool is deliberately
+     * left untouched and restored simply by leaving this mode; while active, all contacts are
+     * consumed by [handleImageObjectEditTouch] and cannot become ink.
+     */
+    fun enterImageObjectEditMode(imageId: String? = selectedPageImageId) {
+        val image = imageId?.let { id -> pageImages.firstOrNull { it.id == id } } ?: return
+        selectPageImage(image)
+        if (!imageObjectEditMode) {
+            imageObjectEditMode = true
+            onImageObjectEditModeChanged?.invoke(true)
+        }
+        strokeLayer.invalidate()
+    }
+
+    /** Finishes object editing, hides its affordances, and returns input to the existing tool. */
+    fun exitImageObjectEditMode() {
+        if (!imageObjectEditMode) return
+        imageObjectEditMode = false
+        resizingSelection = false
+        movingSelection = false
+        resizeStartImage = null
+        resizeStartBounds = null
+        imageGestureMoved = false
+        currentPointerId = -1
+        onImageObjectEditModeChanged?.invoke(false)
+        clearSelection()
+        strokeLayer.invalidate()
+    }
+
+    fun isImageObjectEditMode(): Boolean = imageObjectEditMode
 
     private fun drawPageImages(canvas: Canvas) {
         pageImages.forEach { image ->
@@ -1097,6 +1135,10 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         }
     }
     private fun restoreSnapshot(snapshot: Snapshot) {
+        if (imageObjectEditMode) {
+            imageObjectEditMode = false
+            onImageObjectEditModeChanged?.invoke(false)
+        }
         strokes.clear(); strokes.addAll(snapshot.strokes)
         pageImages = snapshot.images
         textBlocks = snapshot.textBlocks
@@ -1141,6 +1183,11 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
     }
 
     fun clearSelection() {
+        if (imageObjectEditMode && selectedPageImageId != null) {
+            // Tool changes must not silently turn off the explicit image-edit safety boundary.
+            // Done/back calls exitImageObjectEditMode(), which clears the selection intentionally.
+            return
+        }
         selected.clear()
         selectedPageImageId = null
         selectionBounds = null
@@ -1214,7 +1261,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         if (selectedPageImageId != null) {
             snapshot()
             pageImages = pageImages.filterNot { it.id == selectedPageImageId }
-            clearSelection()
+            if (imageObjectEditMode) exitImageObjectEditMode() else clearSelection()
             strokeLayer.invalidate()
             notifyPageImagesChanged()
             return
@@ -1253,6 +1300,97 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
     }
 
     private fun notifyPageImagesChanged() { onPageImagesChanged?.invoke(pageImages.toList()) }
+
+    /**
+     * Image editing is intentionally separate from lasso editing. In particular, an empty tap or
+     * a drag that starts on an image must not fall through to finger navigation or the pen path.
+     */
+    private fun handleImageObjectEditTouch(event: MotionEvent, idx: Int): Boolean {
+        val pointerIndex = if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            event.findPointerIndex(currentPointerId).takeIf { it >= 0 } ?: return true
+        } else {
+            idx.coerceIn(0, event.pointerCount - 1)
+        }
+        val point = floatArrayOf(event.getX(pointerIndex), event.getY(pointerIndex))
+        viewToPage.mapPoints(point)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                currentPointerId = event.getPointerId(pointerIndex)
+                val selectedHandle = hitSelectionHandle(event.getX(pointerIndex), event.getY(pointerIndex))
+                val imageHit = pageImages.asReversed().firstOrNull { image ->
+                    point[0] in image.xPt..(image.xPt + image.wPt) && point[1] in image.yPt..(image.yPt + image.hPt)
+                }
+                val hit = when {
+                    selectedHandle >= 0 && selectedPageImageId != null -> ImageEditHit.RESIZE_HANDLE
+                    imageHit != null -> ImageEditHit.IMAGE
+                    else -> ImageEditHit.EMPTY
+                }
+                when (ImageEditGesturePolicy.downAction(imageObjectEditMode, hit)) {
+                    ImageEditAction.RESIZE -> {
+                        val bounds = selectionBounds ?: return true
+                        resizeStartImage = pageImages.firstOrNull { it.id == selectedPageImageId }
+                        resizingSelection = resizeStartImage != null
+                        resizeHandle = selectedHandle
+                        resizeStartBounds = RectF(bounds)
+                        val anchors = arrayOf(
+                            floatArrayOf(bounds.right, bounds.bottom),
+                            floatArrayOf(bounds.left, bounds.bottom),
+                            floatArrayOf(bounds.right, bounds.top),
+                            floatArrayOf(bounds.left, bounds.top),
+                        )
+                        resizeAnchor = anchors[selectedHandle]
+                        imageGestureMoved = false
+                        moveLastX = point[0]
+                        moveLastY = point[1]
+                    }
+                    ImageEditAction.MOVE -> {
+                        if (imageHit != null) selectPageImage(imageHit)
+                        movingSelection = selectedPageImageId != null
+                        imageGestureMoved = false
+                        moveLastX = point[0]
+                        moveLastY = point[1]
+                    }
+                    ImageEditAction.IGNORE -> Unit
+                }
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> return true
+            MotionEvent.ACTION_MOVE -> {
+                if (resizingSelection) {
+                    if (!imageGestureMoved && hypot(point[0] - moveLastX, point[1] - moveLastY) > 1f) {
+                        snapshot()
+                        imageGestureMoved = true
+                    }
+                    if (imageGestureMoved) resizeSelection(point[0], point[1])
+                } else if (movingSelection) {
+                    if (!imageGestureMoved && hypot(point[0] - moveLastX, point[1] - moveLastY) > 1f) {
+                        snapshot()
+                        imageGestureMoved = true
+                    }
+                    if (imageGestureMoved) moveSelection(point[0] - moveLastX, point[1] - moveLastY)
+                    moveLastX = point[0]
+                    moveLastY = point[1]
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (resizingSelection || movingSelection) {
+                    if (imageGestureMoved) notifyPageImagesChanged()
+                    resizingSelection = false
+                    movingSelection = false
+                    resizeStartImage = null
+                    resizeStartBounds = null
+                    imageGestureMoved = false
+                    resizeHandle = -1
+                    notifyUndoRedoChanged()
+                }
+                currentPointerId = -1
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> return true
+        }
+        return true
+    }
 
     private fun strokeBounds(strokeList: Collection<Stroke>): RectF? {
         var bounds: RectF? = null
@@ -1860,6 +1998,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         observeStylusButtons(event, touchEvent = true)
         applyPendingStylusEraser(event)
         if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE) return true
+        if (imageObjectEditMode) {
+            return handleImageObjectEditTouch(event, event.actionIndex.coerceIn(0, event.pointerCount - 1))
+        }
         predictor.record(event)
         val idx = event.actionIndex
         val toolType = event.getToolType(idx)

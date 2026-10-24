@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import android.view.KeyEvent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -64,6 +65,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
@@ -342,12 +344,14 @@ fun EditorScreen(
     var sample by remember { mutableStateOf(PointerSample()) }
     var hasSelection by remember { mutableStateOf(false) }
     var selectionBounds by remember { mutableStateOf<android.graphics.RectF?>(null) }
+    var imageObjectEditMode by remember { mutableStateOf(false) }
     var clipboardHasContent by remember { mutableStateOf(!SelectionClipboard.isEmpty) }
     var recolorSelectionMode by remember { mutableStateOf(false) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
     var pixelEraser by rememberSaveable { mutableStateOf(false) }
     var surface by remember { mutableStateOf<InkSurfaceView?>(null) }
+    BackHandler(enabled = imageObjectEditMode) { surface?.exitImageObjectEditMode() }
     DisposableEffect(surface, showLab) {
         val view = surface
         view?.onSample = if (showLab) ({ sample = it }) else null
@@ -538,6 +542,7 @@ fun EditorScreen(
                 val bounds = target.imagePlacement(imported.widthPx, imported.heightPx)
                 val row = repo.addPageImage(pageId, imported.asset, bounds.left, bounds.top, bounds.width(), bounds.height())
                 target.addPageImage(row)
+                target.enterImageObjectEditMode(row.id)
             }.onFailure { Toast.makeText(context, "Could not insert image: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
@@ -964,6 +969,15 @@ fun EditorScreen(
         .take(2)
     BoxWithConstraints(
         Modifier.fillMaxSize().background(toolbarColor)
+            .onPreviewKeyEvent { event ->
+                if (imageObjectEditMode &&
+                    event.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
+                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ESCAPE
+                ) {
+                    surface?.exitImageObjectEditMode()
+                    true
+                } else false
+            }
             .onGloballyPositioned { editorOriginInRoot = it.localToRoot(Offset.Zero) },
     ) {
         val tabletWidth = maxWidth >= 840.dp
@@ -1093,6 +1107,7 @@ fun EditorScreen(
                     v.onStylusToolSwitch = ::handleStylusToolSwitch
                     v.onSelectionChanged = { hasSelection = it }
                     v.onSelectionBoundsChanged = { selectionBounds = it }
+                    v.onImageObjectEditModeChanged = { imageObjectEditMode = it }
                     v.onZoomChanged = { zoomPercent = it }
                     v.onUndoRedoChanged = { undo, redo -> canUndo = undo; canRedo = redo }
                     v.onTextTap = { x, y, block -> if (block != null) editingBlock = block else newBlockAt = x to y }
@@ -1690,7 +1705,7 @@ fun EditorScreen(
         if (hasSelection && selectionBounds != null) {
             val bounds = requireNotNull(selectionBounds)
             val density = androidx.compose.ui.platform.LocalDensity.current
-            val barWidth = 320.dp
+            val barWidth = if (imageObjectEditMode) 360.dp else 320.dp
             val barHeight = 56.dp
             val left = with(density) {
                 (bounds.centerX().toDp() + 12.dp - barWidth / 2)
@@ -1712,6 +1727,21 @@ fun EditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val imageSelected = surface?.hasImageSelection() == true
+                    if (imageObjectEditMode) {
+                        Text(
+                            "Edit image",
+                            Modifier.padding(horizontal = 8.dp).weight(1.4f),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                        )
+                        AppIconButton(
+                            AppIcons.Check,
+                            "Done editing image",
+                            onClick = { surface?.exitImageObjectEditMode() },
+                            size = 48.dp,
+                            glyphSize = 20.dp,
+                        )
+                    }
                     SelectionAction(AppIcons.CopyPlus, "Duplicate", Modifier.weight(1f)) {
                         surface?.duplicateSelection()
                     }
