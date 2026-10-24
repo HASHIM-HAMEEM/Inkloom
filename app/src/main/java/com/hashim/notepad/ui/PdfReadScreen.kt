@@ -120,7 +120,10 @@ import com.hashim.notepad.pdf.PdfGeometryTextLayer
 import com.hashim.notepad.pdf.PdfTextSearchHit
 import com.hashim.notepad.pdf.PdfWordSnap
 import com.hashim.notepad.pdf.PdfSelectionHandle
+import com.hashim.notepad.pdf.PdfSelectionGesturePhase
+import com.hashim.notepad.pdf.PdfSelectionInputPolicy
 import com.hashim.notepad.pdf.PdfSelectionLoadToken
+import com.hashim.notepad.pdf.PdfSelectionPointerType
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import com.hashim.notepad.pdf.PdfRenderPriority
 import com.hashim.notepad.pdf.pdfRenderRequestPlan
@@ -250,7 +253,10 @@ fun PdfReadScreen(
     var selectionMagnifierPoint by remember { mutableStateOf<Offset?>(null) }
     val selectionLoadToken = remember { PdfSelectionLoadToken() }
     var selectionGestureInProgress by remember { mutableStateOf(false) }
+    var selectionPointerType by remember { mutableStateOf(PdfSelectionPointerType.UNKNOWN) }
+    var selectionGesturePhase by remember { mutableStateOf(PdfSelectionGesturePhase.IDLE) }
     val selectionState = rememberUpdatedState(selection)
+    val selectionPointerTypeState = rememberUpdatedState(selectionPointerType)
     var searchQuery by remember { mutableStateOf("") }
     val ocrWorkName = PdfOcrWorker.uniqueWorkName(notebookId)
     val ocrWorkManager = remember(context) { androidx.work.WorkManager.getInstance(context) }
@@ -604,9 +610,13 @@ fun PdfReadScreen(
                         .graphicsLayer { scaleX = pageFocus; scaleY = pageFocus }
                         .onGloballyPositioned { pageCoordinates = it }
                         .pointerInput(page.id, page.rotation, marks, notebook?.language) {
-                            detectTapGestures(
+                                detectTapGestures(
                                 onLongPress = { point ->
+                                    if (!PdfSelectionInputPolicy.acceptsHoldSelection(selectionPointerTypeState.value)) {
+                                        return@detectTapGestures
+                                    }
                                     selectionGestureInProgress = true
+                                    selectionGesturePhase = PdfSelectionGesturePhase.HELD
                                     val loadToken = selectionLoadToken.begin()
                                     scope.launch {
                                         val assetId = page.assetId ?: return@launch
@@ -648,6 +658,7 @@ fun PdfReadScreen(
                                     }
                                 },
                                 onTap = { point ->
+                                    selectionGesturePhase = PdfSelectionGesturePhase.TAP
                                     chromeVisible = !chromeVisible
                                     val coordinates = pageCoordinates?.takeIf { it.isAttached }
                                     val textPoint = if (coordinates != null) {
@@ -678,21 +689,41 @@ fun PdfReadScreen(
                         .pointerInteropFilter { event ->
                             when (event.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
+                                    selectionPointerType = PdfSelectionInputPolicy.pointerType(event.getToolType(0))
+                                    selectionGesturePhase = if (
+                                        PdfSelectionInputPolicy.acceptsHoldSelection(selectionPointerType)
+                                    ) {
+                                        PdfSelectionGesturePhase.PRESSED
+                                    } else {
+                                        PdfSelectionGesturePhase.CANCELED
+                                    }
                                     selectionGestureInProgress = false
                                     false
                                 }
                                 MotionEvent.ACTION_UP -> {
-                                    if (!selectionGestureInProgress && selection == null &&
-                                        event.pointerCount > 0 &&
-                                        event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
-                                    ) {
+                                    val pointer = if (event.pointerCount > 0) {
+                                        PdfSelectionInputPolicy.pointerType(event.getToolType(0))
+                                    } else {
+                                        selectionPointerType
+                                    }
+                                    val phase = if (selectionGestureInProgress) {
+                                        PdfSelectionGesturePhase.COMPLETED
+                                    } else {
+                                        PdfSelectionGesturePhase.TAP
+                                    }
+                                    selectionGesturePhase = phase
+                                    if (PdfSelectionInputPolicy.entersWritingOnTap(pointer, phase, selection != null)) {
                                         onWrite(page.id)
                                         true
                                     } else {
                                         false
                                     }
                                 }
-                                MotionEvent.ACTION_CANCEL -> false
+                                MotionEvent.ACTION_CANCEL -> {
+                                    selectionGesturePhase = PdfSelectionGesturePhase.CANCELED
+                                    selectionGestureInProgress = false
+                                    false
+                                }
                                 else -> false
                             }
                         },
