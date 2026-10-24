@@ -6,7 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -316,6 +319,7 @@ fun AppIconButton(
 
 /** Filter chip. Unselected = muted fill, selected = ink fill. Optional colour dot and count. */
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun AppChip(
     text: String,
     selected: Boolean,
@@ -324,26 +328,33 @@ fun AppChip(
     leading: ImageVector? = null,
     dot: Color? = null,
     count: Int? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
 ) {
     val t = NotePadTheme.tokens
     val interaction = remember { MutableInteractionSource() }
     val container by animateColorAsState(if (selected) t.accentSoft else t.surface, tween(Motion.medium, easing = Motion.emphasized), label = "chipBg")
     val content by animateColorAsState(if (selected) t.accentInk else t.ink2, tween(Motion.medium, easing = Motion.emphasized), label = "chipFg")
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 40.dp).semantics { this.selected = selected; role = Role.Tab }.pressable(interaction),
-        shape = CircleShape,
-        color = container,
-        contentColor = content,
-        border = BorderStroke(1.dp, if (selected) t.accent.copy(alpha = 0.32f) else t.border),
-        interactionSource = interaction,
-    ) {
+    val chipModifier = modifier.heightIn(min = 40.dp).semantics { this.selected = selected; role = Role.Tab }.pressable(interaction)
+    val chipBorder = BorderStroke(1.dp, if (selected) t.accent.copy(alpha = 0.32f) else t.border)
+    val body: @Composable () -> Unit = {
         Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (leading != null) Icon(leading, null, modifier = Modifier.size(16.dp))
             if (dot != null) Box(Modifier.size(8.dp).background(dot, CircleShape))
             Text(text, style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium), maxLines = 1)
             if (count != null) Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = content.copy(alpha = 0.6f))
         }
+    }
+    if (onLongClick == null) {
+        Surface(onClick = onClick, modifier = chipModifier, shape = CircleShape, color = container,
+            contentColor = content, border = chipBorder, interactionSource = interaction, content = body)
+    } else {
+        // A clickable Surface nested inside a parent long-press detector consumes the
+        // subject gesture. This non-clickable Surface owns exactly one combined handler.
+        Surface(modifier = chipModifier.minimumInteractiveComponentSize().combinedClickable(
+            interactionSource = interaction, indication = null, role = Role.Tab,
+            onClick = onClick, onLongClick = onLongClick, onLongClickLabel = onLongClickLabel,
+        ), shape = CircleShape, color = container, contentColor = content, border = chipBorder, content = body)
     }
 }
 

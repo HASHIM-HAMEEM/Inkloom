@@ -142,7 +142,7 @@ fun NotebooksScreen(
     onOpen: (String) -> Unit,
     onContinueAtPosition: (String, Int) -> Unit = { id, _ -> onOpen(id) },
     onSearch: () -> Unit,
-    onAccount: () -> Unit = {},
+    onSettings: () -> Unit = {},
     selectedFolderId: String,
     onSelectedFolderChange: (String) -> Unit,
     themeMode: ThemeMode,
@@ -150,7 +150,7 @@ fun NotebooksScreen(
     onThemeChange: (ThemeMode) -> Unit,
     onDynamicChange: (Boolean) -> Unit,
     compact: Boolean = false,
-    showAccountButton: Boolean = true,
+    showSettingsButton: Boolean = true,
     sharedItems: List<Uri> = emptyList(),
     sharedMimeType: String? = null,
     sharedIntentId: String? = null,
@@ -186,7 +186,6 @@ fun NotebooksScreen(
         mutableStateOf(runCatching { LibrarySort.valueOf(libraryPrefs.getString("library_sort", "RECENT") ?: "RECENT") }.getOrDefault(LibrarySort.RECENT))
     }
     var selectedTagId by remember { mutableStateOf<String?>(null) }
-    var showAppearance by remember(libraryModals) { libraryModals.flag(LibraryModal.APPEARANCE) }
     var showNew by remember(libraryModals) { libraryModals.flag(LibraryModal.ADD) }
     var showCreate by remember(libraryModals) { libraryModals.flag(LibraryModal.CREATE_NOTEBOOK) }
     var actionsFor by remember(libraryModals) { libraryModals.value<Notebook>(LibraryModal.NOTEBOOK_ACTIONS) }
@@ -427,9 +426,9 @@ fun NotebooksScreen(
             item(span = { GridItemSpan(maxLineSpan) }, contentType = "library-header") {
                 LibraryHeader(
                     count = visibleNotebooks.size, compact = compact, collapsed = headerCollapsed, importing = importing, progress = importProgress,
-                    onCancelImport = { importJob?.cancel() }, showAccountButton = showAccountButton,
+                    onCancelImport = { importJob?.cancel() }, showSettingsButton = showSettingsButton,
                     tabletLayout = tabletLayout,
-                    onSearch = onSearch, onAccount = onAccount, onAppearance = { showAppearance = true },
+                    onSearch = onSearch, onSettings = onSettings,
                     onNew = { showNew = true }, onMenu = onMenu,
                     folders = folders, selectedFolderId = selectedFolderId,
                     onSelectFolder = onSelectedFolderChange,
@@ -796,20 +795,10 @@ fun NotebooksScreen(
         }
     }
     folderActionsFor?.let { folder ->
-        AppAlertDialog(
-            onDismissRequest = { folderActionsFor = null },
-            title = { Text(folder.name) },
-            text = { Text("Subject actions") },
-            confirmButton = {
-                AppTextButton("Rename", onClick = { renameFolderFor = folder; folderActionsFor = null })
-            },
-            dismissButton = {
-                Row {
-                    AppTextButton("Delete", onClick = { deleteFolderFor = folder; folderActionsFor = null }, color = NotePadTheme.tokens.danger)
-                    AppTextButton("Cancel", onClick = { folderActionsFor = null })
-                }
-            },
-        )
+        SubjectActionsDialog(folder = folder,
+            onRename = { renameFolderFor = folder },
+            onDelete = { deleteFolderFor = folder },
+            onDismiss = { folderActionsFor = null })
     }
     renameFolderFor?.let { folder ->
         SubjectDialog(title = "Rename subject", initial = folder.name, initialColor = folder.color, onDismiss = { renameFolderFor = null }) { name, color ->
@@ -818,23 +807,13 @@ fun NotebooksScreen(
         }
     }
     deleteFolderFor?.let { folder ->
-        AppAlertDialog(
-            onDismissRequest = { deleteFolderFor = null },
-            title = { Text("Delete “${folder.name}”?") },
-            text = { Text("The notebooks in this subject will be kept and moved to All.") },
-            confirmButton = {
-                AppTextButton(
-                    "Delete",
-                    onClick = {
-                        scope.launch { repo.deleteFolder(folder.id) }
-                        if (selectedFolderId == folder.id) onSelectedFolderChange(ALL_FOLDERS)
-                        deleteFolderFor = null
-                    },
-                    color = NotePadTheme.tokens.danger,
-                )
-            },
-            dismissButton = { AppTextButton("Cancel", onClick = { deleteFolderFor = null }) },
-        )
+        val deletionToken = libraryModals.token
+        SubjectDeleteDialog(repo = repo, folder = folder,
+            onDismiss = { libraryModals.dismissToken(deletionToken) },
+            onDeleted = {
+                if (selectedFolderId == folder.id) onSelectedFolderChange(ALL_FOLDERS)
+                libraryModals.dismissToken(deletionToken)
+            })
     }
     moveNotebookFor?.let { notebook ->
         AppAlertDialog(
@@ -922,7 +901,6 @@ fun NotebooksScreen(
             dismissButton = { AppTextButton("Cancel", onClick = { deleteFor = null }) },
         )
     }
-    if (showAppearance) AppearanceSheet(themeMode, dynamicColor, onThemeChange, onDynamicChange) { showAppearance = false }
 }
 
 /* ---------------------------------------------------------------- pieces */
@@ -979,8 +957,8 @@ internal fun AppearanceSheet(
 @OptIn(ExperimentalFoundationApi::class)
 private fun LibraryHeader(
     count: Int, compact: Boolean, collapsed: Boolean, importing: Boolean, progress: ImportProgress?, onCancelImport: () -> Unit,
-    tabletLayout: Boolean, showAccountButton: Boolean,
-    onSearch: () -> Unit, onAccount: () -> Unit, onAppearance: () -> Unit, onNew: () -> Unit,
+    tabletLayout: Boolean, showSettingsButton: Boolean,
+    onSearch: () -> Unit, onSettings: () -> Unit, onNew: () -> Unit,
     onMenu: (() -> Unit)?, folders: List<Folder>,
     selectedFolderId: String, onSelectFolder: (String) -> Unit, onAddFolder: () -> Unit, onFolderLongPress: (Folder) -> Unit,
 ) {
@@ -993,16 +971,16 @@ private fun LibraryHeader(
         if (phoneLayout && collapsed) {
             CompactTopBar(
                 title = "Library", subtitle = subtitle,
-                navigation = { AppIconButton(AppIcons.Menu, "Open navigation", onClick = { onMenu?.invoke() ?: onAppearance() }) },
-                actions = { if (showAccountButton) AppIconButton(AppIcons.User, "Sync and account", onClick = onAccount) },
+                navigation = { AppIconButton(AppIcons.Menu, "Open navigation", onClick = { onMenu?.invoke() ?: onSettings() }) },
+                actions = { if (showSettingsButton) AppIconButton(AppIcons.Settings, "Settings", onClick = onSettings) },
                 serifTitle = false,
             )
         } else if (phoneLayout) {
             LargeHeader(
                 title = "Library", subtitle = subtitle,
-                navigation = { AppIconButton(AppIcons.Menu, "Open navigation", onClick = { onMenu?.invoke() ?: onAppearance() }) },
+                navigation = { AppIconButton(AppIcons.Menu, "Open navigation", onClick = { onMenu?.invoke() ?: onSettings() }) },
                 actions = {
-                    if (showAccountButton) AppIconButton(AppIcons.User, "Sync and account", onClick = onAccount)
+                    if (showSettingsButton) AppIconButton(AppIcons.Settings, "Settings", onClick = onSettings)
                 },
                 horizontalPadding = gutter + 4.dp,
             )
@@ -1036,9 +1014,16 @@ private fun LibraryHeader(
             ) {
                 AppChip("All", selected = selectedFolderId == ALL_FOLDERS, onClick = { onSelectFolder(ALL_FOLDERS) })
                 folders.forEach { folder ->
-                    Box(Modifier.librarySubjectDropTarget("header-${folder.id}", folder.id, folder.name, priority = 50)
-                        .combinedClickable(onClick = { onSelectFolder(folder.id) }, onLongClick = { onFolderLongPress(folder) })) {
-                        AppChip(folder.name, selected = selectedFolderId == folder.id, onClick = { onSelectFolder(folder.id) })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppChip(folder.name, selected = selectedFolderId == folder.id,
+                            onClick = { onSelectFolder(folder.id) },
+                            onLongClick = { onFolderLongPress(folder) },
+                            onLongClickLabel = "Manage subject ${folder.name}",
+                            modifier = Modifier.librarySubjectDropTarget("header-${folder.id}", folder.id, folder.name, priority = 50))
+                        if (selectedFolderId == folder.id) {
+                            AppIconButton(AppIcons.MoreVertical, "Manage subject ${folder.name}",
+                                onClick = { onFolderLongPress(folder) }, size = 40.dp, glyphSize = 18.dp)
+                        }
                     }
                 }
                 AppChip("Subject", selected = false, onClick = onAddFolder, leading = AppIcons.Plus)
@@ -1131,106 +1116,6 @@ private fun LibrarySearchButton(onClick: () -> Unit, modifier: Modifier = Modifi
             Spacer(Modifier.width(10.dp))
             Text("Search notes, PDFs and handwriting", style = MaterialTheme.typography.bodyMedium, color = t.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun LibrarySidebar(
-    repo: NotePadRepository,
-    selectedFolderId: String,
-    onSelectFolder: (String) -> Unit,
-    screen: Screen,
-    onNavigate: (Screen) -> Unit,
-    themeMode: ThemeMode,
-    dynamicColor: Boolean,
-    onThemeChange: (ThemeMode) -> Unit,
-    onDynamicChange: (Boolean) -> Unit,
-) {
-    val folders by repo.folders().collectAsState(initial = emptyList())
-    val notebooks by repo.notebooks().collectAsState(initial = emptyList())
-    val counts = remember(notebooks) { notebooks.groupingBy { it.folderId }.eachCount() }
-    val scope = rememberCoroutineScope()
-    var folderActionsFor by remember { mutableStateOf<Folder?>(null) }
-    var renameFolderFor by remember { mutableStateOf<Folder?>(null) }
-    var deleteFolderFor by remember { mutableStateOf<Folder?>(null) }
-    var showCreateFolder by remember { mutableStateOf(false) }
-    var showAppearance by remember { mutableStateOf(false) }
-    val selectedLibrary = screen == Screen.Notebooks || screen is Screen.Pages || screen is Screen.Read
-
-    NavRail(
-        items = listOf(
-            NavItem("Library", AppIcons.Book, selectedLibrary) { onNavigate(Screen.Notebooks) },
-            NavItem("Search", AppIcons.Search, screen == Screen.Search) { onNavigate(Screen.Search) },
-            NavItem("Sync", AppIcons.Cloud, screen == Screen.Account) { onNavigate(Screen.Account) },
-        ),
-        modifier = Modifier.statusBarsPadding(),
-        bottom = { ToolCell(AppIcons.Palette, "Appearance", onClick = { showAppearance = true }) },
-    )
-    // Subjects are managed from the chip rail in the library header; only the dialogs remain here.
-    if (folders.isEmpty() && counts.isEmpty()) Unit
-
-    if (showCreateFolder) SubjectDialog(
-        title = "New subject",
-        initial = "",
-        initialColor = null,
-        onDismiss = { showCreateFolder = false },
-    ) { name, color ->
-        scope.launch {
-            onSelectFolder(repo.createFolder(name, color))
-            showCreateFolder = false
-        }
-    }
-    folderActionsFor?.let { folder ->
-        AppAlertDialog(
-            onDismissRequest = { folderActionsFor = null },
-            title = { Text(folder.name) },
-            text = { Text("Subject actions") },
-            confirmButton = {
-                AppTextButton("Rename", onClick = { renameFolderFor = folder; folderActionsFor = null })
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = { deleteFolderFor = folder; folderActionsFor = null },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) { Text("Delete") }
-                    AppTextButton("Cancel", onClick = { folderActionsFor = null })
-                }
-            },
-        )
-    }
-    renameFolderFor?.let { folder ->
-        SubjectDialog(
-            title = "Rename subject",
-            initial = folder.name,
-            initialColor = folder.color,
-            onDismiss = { renameFolderFor = null },
-        ) { name, color ->
-            scope.launch { repo.renameFolder(folder.id, name, color) }
-            renameFolderFor = null
-        }
-    }
-    deleteFolderFor?.let { folder ->
-        AppAlertDialog(
-            onDismissRequest = { deleteFolderFor = null },
-            title = { Text("Delete “${folder.name}”?") },
-            text = { Text("The notebooks in this subject will be kept and moved to All.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        scope.launch { repo.deleteFolder(folder.id) }
-                        if (selectedFolderId == folder.id) onSelectFolder(ALL_FOLDERS)
-                        deleteFolderFor = null
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) { Text("Delete") }
-            },
-            dismissButton = { AppTextButton("Cancel", onClick = { deleteFolderFor = null }) },
-        )
-    }
-    if (showAppearance) {
-        AppearanceSheet(themeMode, dynamicColor, onThemeChange, onDynamicChange) { showAppearance = false }
     }
 }
 

@@ -57,6 +57,7 @@ sealed interface Screen {
     data class Read(val notebookId: String, val pageId: String, val searchQuery: String? = null) : Screen
     data class Split(val notebookId: String, val pageId: String, val searchQuery: String? = null) : Screen
     data object Search : Screen
+    data object Settings : Screen
     data object Account : Screen
 }
 
@@ -79,6 +80,7 @@ private val screenSaver = listSaver<Screen, String>(
             is Screen.Read -> listOf("read", screen.notebookId, screen.pageId, screen.searchQuery.orEmpty())
             is Screen.Split -> listOf("split", screen.notebookId, screen.pageId, screen.searchQuery.orEmpty())
             Screen.Search -> listOf("search")
+            Screen.Settings -> listOf("settings")
             Screen.Account -> listOf("account")
         }
     },
@@ -104,6 +106,7 @@ private val screenSaver = listSaver<Screen, String>(
                 else Screen.Split(notebookId, pageId, state.getOrNull(3)?.takeIf(String::isNotEmpty))
             }
             "search" -> Screen.Search
+            "settings" -> Screen.Settings
             "account" -> Screen.Account
             else -> Screen.Notebooks
         }
@@ -146,7 +149,6 @@ fun NotePadApp(
     val libraryModals = remember { LibraryModalState() }
     var drawerOpen by remember { mutableStateOf(false) }
     var drawerVisible by remember { mutableStateOf(false) }
-    var showAppearance by remember { mutableStateOf(false) }
     val importer = remember { PdfImporter(context, repo) }
     val fileImporter = remember { FileImporter(context, repo) }
     val exporter = remember { com.hashim.notepad.export.PdfExporter(context, repo) }
@@ -257,6 +259,7 @@ fun NotePadApp(
     BackHandler(enabled = screen != Screen.Notebooks) {
         screen = when (val s = screen) {
             is Screen.Editor -> if (s.returnToRead) Screen.Read(s.notebookId, s.pageId) else Screen.Pages(s.notebookId)
+            Screen.Account -> Screen.Settings
             is Screen.Read -> Screen.Notebooks
             is Screen.Split -> {
                 openSinglePage(s.notebookId, s.pageId)
@@ -280,9 +283,9 @@ fun NotePadApp(
     Box(Modifier.fillMaxSize().libraryDragGestures(libraryDrag, enabled = screen == Screen.Notebooks && !drawerVisible)) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val showSidebar = maxWidth >= 840.dp &&
-            (screen == Screen.Notebooks || screen == Screen.Search || screen == Screen.Account || screen is Screen.Pages)
+            (screen == Screen.Notebooks || screen == Screen.Search || screen == Screen.Settings || screen == Screen.Account || screen is Screen.Pages)
         val showNavigationBar = maxWidth < 840.dp &&
-            (screen == Screen.Notebooks || screen == Screen.Search || screen == Screen.Account)
+            (screen == Screen.Notebooks || screen == Screen.Search || screen == Screen.Settings || screen == Screen.Account)
         val screenContent: @Composable () -> Unit = {
             SharedTransitionLayout {
                 val sharedScope = this
@@ -323,18 +326,23 @@ fun NotePadApp(
                                 screen = targetPage?.let { destinationForPage(notebookId, it.id) } ?: Screen.Pages(notebookId)
                             }
                         },
-                        onSearch = { screen = Screen.Search }, onAccount = { screen = Screen.Account },
+                        onSearch = { screen = Screen.Search }, onSettings = { screen = Screen.Settings },
                         selectedFolderId = selectedFolderId,
                         onSelectedFolderChange = { selectedFolderId = it },
                         themeMode = themeMode, dynamicColor = dynamicColor, onThemeChange = onThemeChange, onDynamicChange = onDynamicChange,
-                        showAccountButton = !showSidebar && !showNavigationBar,
+                        showSettingsButton = !showSidebar && !showNavigationBar,
                         sharedTransitionScope = sharedScope,
                         animatedVisibilityScope = visibilityScope,
                         onMenu = if (showNavigationBar) { { drawerOpen = true } } else null,
                         externalRequest = libraryCommands.pending.takeIf { screen == Screen.Notebooks },
                         onConsumeExternalRequest = libraryCommands::consume,
                     )
-                    Screen.Account -> AccountScreen(onBack = { screen = Screen.Notebooks }, showBack = !showSidebar)
+                    Screen.Settings -> AppSettingsScreen(
+                        themeMode = themeMode, dynamicColor = dynamicColor,
+                        onThemeChange = onThemeChange, onDynamicChange = onDynamicChange,
+                        onAccount = { screen = Screen.Account }, onBack = { screen = Screen.Notebooks }, showBack = !showSidebar,
+                    )
+                    Screen.Account -> AccountScreen(onBack = { screen = Screen.Settings }, showBack = true)
                     Screen.Search -> SearchScreen(repo = repo, onBack = { screen = Screen.Notebooks }, onOpenPage = ::openPage, showBack = !showSidebar)
                     is Screen.Pages -> {
                         Box(Modifier.fillMaxSize()) {
@@ -388,20 +396,6 @@ fun NotePadApp(
             }
         }
 
-        val syncStatus by remember { SyncManager.get(context).status }.collectAsState()
-        val syncLabel = when (syncStatus.state) {
-            SyncState.SYNCING -> "Syncing…"
-            SyncState.OFFLINE -> "Offline"
-            SyncState.ERROR -> "Error"
-            SyncState.NEEDS_KEY -> "Passphrase"
-            SyncState.SIGNED_OUT -> "On this device"
-            SyncState.DISABLED -> "Sync off"
-            SyncState.IDLE -> when {
-                syncStatus.pending > 0 -> "${syncStatus.pending} pending"
-                syncStatus.lastSyncAt > 0 -> "Up to date"
-                else -> "Ready to sync"
-            }
-        }
         val sidebarFolders by repo.folders().collectAsState(initial = emptyList())
         val sidebarNotebooks by repo.notebooks().collectAsState(initial = emptyList())
         val folderCounts = remember(sidebarNotebooks) { sidebarNotebooks.groupingBy { it.folderId }.eachCount() }
@@ -415,34 +409,35 @@ fun NotePadApp(
                     onNavigate = { destination -> afterNavigate {
                         libraryCommands.clear()
                         libraryModals.clear()
-                        showAppearance = false
                         screen = destination
                     } },
                     folders = sidebarFolders, folderCounts = folderCounts,
                     selectedFolderId = selectedFolderId, onSelectFolder = { selectedFolderId = it },
                     onAddFolder = { afterNavigate {
-                        libraryModals.clear(); showAppearance = false
+                        libraryModals.clear()
                         libraryCommands.issue(LibraryAction.NEW_SUBJECT); screen = Screen.Notebooks
                     } },
                     recents = recents, onOpenRecent = { recent -> afterNavigate {
-                        libraryCommands.clear(); libraryModals.clear(); showAppearance = false
+                        libraryCommands.clear(); libraryModals.clear()
                         continueNotebook(recent.id, recent.pageIndex)
                     } },
                     onNew = { afterNavigate {
-                        libraryModals.clear(); showAppearance = false
+                        libraryModals.clear()
                         libraryCommands.issue(LibraryAction.ADD); screen = Screen.Notebooks
                     } },
                     onImport = { afterNavigate {
-                        libraryModals.clear(); showAppearance = false
+                        libraryModals.clear()
                         libraryCommands.issue(LibraryAction.IMPORT); screen = Screen.Notebooks
                     } },
-                    onAppearance = { afterNavigate {
-                        libraryCommands.clear(); libraryModals.clear(); showAppearance = true
+                    onSettings = { afterNavigate {
+                        libraryCommands.clear(); libraryModals.clear(); screen = Screen.Settings
+                    } },
+                    onSubjectActions = { folder -> afterNavigate {
+                        libraryCommands.clear(); libraryModals.clear(); screen = Screen.Notebooks
+                        libraryModals.value<com.hashim.notepad.data.Folder>(LibraryModal.SUBJECT_ACTIONS).value = folder
                     } },
                     collapsed = collapsed, onToggleCollapsed = onToggle,
                     expandedWidth = width,
-                    syncLabel = syncLabel,
-                    syncState = syncStatus.state,
                 )
             }
         if (showSidebar) {
@@ -487,8 +482,6 @@ fun NotePadApp(
             screenContent()
         }
 
-        if (showAppearance) AppearanceSheet(themeMode, dynamicColor, onThemeChange, onDynamicChange) { showAppearance = false }
-
         splitRequest?.let { request ->
             SplitPairPickerSheet(
                 repo = repo,
@@ -526,7 +519,7 @@ fun NotePadApp(
     }
 }
 
-private fun depth(s: Screen) = when (s) { Screen.Notebooks -> 0; Screen.Search, Screen.Account -> 1; is Screen.Pages -> 1; is Screen.Editor, is Screen.Read, is Screen.Split -> 2 }
+private fun depth(s: Screen) = when (s) { Screen.Notebooks -> 0; Screen.Search, Screen.Settings -> 1; Screen.Account -> 2; is Screen.Pages -> 1; is Screen.Editor, is Screen.Read, is Screen.Split -> 2 }
 
 private fun parseAuthCallback(fragment: String): Map<String, String> =
     fragment.split('&').mapNotNull { parameter ->

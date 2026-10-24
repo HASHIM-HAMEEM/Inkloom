@@ -392,13 +392,25 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         val now = System.currentTimeMillis()
         db.beginTransaction()
         try {
-            val notebooks = db.rawQuery("select id from notebooks where folder_id = ?", arrayOf(id)).use { c ->
-                buildList { while (c.moveToNext()) add(c.getString(0)) }
+            val folderIsActive = db.rawQuery(
+                "select 1 from folders where id = ? and deleted_at is null limit 1",
+                arrayOf(id),
+            ).use { it.moveToFirst() }
+            if (folderIsActive) {
+                val notebooks = db.rawQuery("select id from notebooks where folder_id = ?", arrayOf(id)).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(0)) }
+                }
+                db.execSQL(
+                    "update notebooks set folder_id = null, updated_at = max(updated_at + 1, ?) where folder_id = ?",
+                    arrayOf<Any>(now, id),
+                )
+                notebooks.forEach { mark("notebooks", it) }
+                db.execSQL(
+                    "update folders set deleted_at = ?, updated_at = max(updated_at + 1, ?) where id = ? and deleted_at is null",
+                    arrayOf<Any>(now, now, id),
+                )
+                mark("folders", id)
             }
-            db.update("notebooks", ContentValues().apply { putNull("folder_id"); put("updated_at", now) }, "folder_id = ?", arrayOf(id))
-            notebooks.forEach { mark("notebooks", it) }
-            db.update("folders", ContentValues().apply { put("deleted_at", now); put("updated_at", now) }, "id = ?", arrayOf(id))
-            mark("folders", id)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

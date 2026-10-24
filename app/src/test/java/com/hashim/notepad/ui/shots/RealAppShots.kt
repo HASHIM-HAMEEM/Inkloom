@@ -166,7 +166,7 @@ class RealPhoneShots : RealAppShotsBase() {
     @Test fun pages_light() { rule.app(); rule.openPages("Cell Biology"); capture("phone_pages_light") }
     @Test fun search_light() { rule.app(); rule.tap("Search notes, PDFs and handwriting"); capture("phone_search_light") }
     @Test fun search_results() { rule.app(); rule.tap("Search notes, PDFs and handwriting"); rule.typeQuery("ATP"); capture("phone_search_results") }
-    @Test fun sync_light() { rule.app(); rule.tapDesc("Open navigation"); rule.tap("Sync"); capture("phone_sync_light") }
+    @Test fun sync_light() { rule.app(); rule.tapDesc("Open navigation"); rule.tap("Settings"); rule.tap("Sync & account"); capture("phone_sync_light") }
     @Test fun notebook_actions() { rule.app(); rule.tapDesc("More for Cell Biology"); capture("phone_notebook_actions") }
     @Test fun new_sheet() { rule.app(); rule.tapDesc("New notebook"); capture("phone_new_sheet") }
 }
@@ -193,5 +193,5 @@ class RealTabletShots : RealAppShotsBase() {
     @Test fun pages_light() { rule.app(); rule.openPages("Cell Biology"); capture("tablet_pages_light") }
     @Test fun search_light() { rule.app(); rule.tap("Search everything"); capture("tablet_search_light") }
     @Test fun search_results() { rule.app(); rule.tap("Search everything"); rule.typeQuery("ATP"); capture("tablet_search_results") }
-    @Test fun sync_light() { rule.app(); rule.tap("Sync"); capture("tablet_sync_light") }
+    @Test fun sync_light() { rule.app(); rule.tap("Settings"); rule.tap("Sync & account"); capture("tablet_sync_light") }
 }

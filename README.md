@@ -50,6 +50,8 @@ Repository/project identity is **Inkloom**. Existing Android package identifiers
 ## Engineering documentation
 
 - [v41 native drag, selection and signing notes](docs/NATIVE-DRAG-SELECTION-v41.md)
+- [v42 reader and image-editing notes](docs/READING-EDITING-v42.md)
+- [v43 subject deletion and Settings notes](docs/LIBRARY-SETTINGS-v43.md)
 - [UI design system](docs/DESIGN-SYSTEM.md)
 - [Full-feature baseline](docs/FULL-APP-BASELINE.md)
 - [Audio storage optimization](docs/AUDIO-STORAGE-OPTIMIZATION.md)

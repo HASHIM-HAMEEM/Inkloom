@@ -18,17 +18,17 @@ class ModernAppearancePhoneShots : RealAppShotsBase() {
     @Test fun appearanceControlsAreReachableInLightMode() {
         rule.app()
         rule.tapDesc("Open navigation")
-        rule.tap("Appearance")
-        rule.onNodeWithText("Theme").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Close Appearance").assertIsDisplayed()
+        rule.tap("Settings")
+        rule.onNodeWithText("Appearance").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Back").assertIsDisplayed()
         capture("Modern_appearance_light")
     }
 
     @Test fun appearanceControlsAreReachableInDarkMode() {
         rule.app(ThemeMode.DARK)
         rule.tapDesc("Open navigation")
-        rule.tap("Appearance")
-        rule.onNodeWithText("Theme").assertIsDisplayed()
+        rule.tap("Settings")
+        rule.onNodeWithText("Appearance").assertIsDisplayed()
         capture("Modern_appearance_dark")
     }
 }
@@ -46,7 +46,8 @@ class ModernMediumWindowShots : RealAppShotsBase() {
         rule.onNodeWithContentDescription("Open navigation").assertIsDisplayed()
         capture("Modern_medium_library")
         rule.tapDesc("Open navigation")
-        rule.onNodeWithText("Appearance").assertIsDisplayed()
-        rule.onNodeWithText("Sync").assertIsDisplayed()
+        rule.onNodeWithText("Settings").assertIsDisplayed()
+        rule.tap("Settings")
+        rule.onNodeWithText("Sync & account").assertIsDisplayed()
     }
 }

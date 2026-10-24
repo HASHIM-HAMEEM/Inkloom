@@ -8,7 +8,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -54,13 +56,14 @@ fun AppSidebar(
     onOpenRecent: (SidebarRecent) -> Unit,
     onNew: () -> Unit,
     onImport: () -> Unit,
-    onAppearance: () -> Unit,
+    onSettings: () -> Unit,
     collapsed: Boolean,
     onToggleCollapsed: () -> Unit,
     modifier: Modifier = Modifier,
     expandedWidth: Dp = 280.dp,
     syncLabel: String? = null,
     syncState: SyncState? = null,
+    onSubjectActions: (Folder) -> Unit = {},
 ) {
     val t = NotePadTheme.tokens
     val width = if (collapsed) 72.dp else expandedWidth
@@ -71,11 +74,10 @@ fun AppSidebar(
                 items = listOf(
                     NavItem("Library", AppIcons.Library, selectedLibrary) { onNavigate(Screen.Notebooks) },
                     NavItem("Search", AppIcons.Search, screen == Screen.Search) { onNavigate(Screen.Search) },
-                    NavItem("Sync", AppIcons.Cloud, screen == Screen.Account) { onNavigate(Screen.Account) },
                 ),
                 modifier = Modifier.statusBarsPadding(),
                 bottom = {
-                    ToolCell(AppIcons.Palette, "Appearance", onClick = onAppearance)
+                    ToolCell(AppIcons.Settings, "Settings", onClick = onSettings)
                     ToolCell(AppIcons.PanelLeftOpen, "Expand sidebar", onClick = onToggleCollapsed)
                 },
             )
@@ -83,7 +85,7 @@ fun AppSidebar(
             Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
                 BrandMark(size = 30.dp)
                 Spacer(Modifier.width(10.dp))
-                Text("NotePad", style = MaterialTheme.typography.titleMedium, color = t.ink, modifier = Modifier.weight(1f))
+                Text("Inkloom", style = MaterialTheme.typography.titleMedium, color = t.ink, modifier = Modifier.weight(1f))
                 AppIconButton(AppIcons.PanelLeftClose, "Collapse sidebar", onClick = onToggleCollapsed, size = 40.dp, glyphSize = 18.dp, tint = t.ink2)
             }
             Spacer(Modifier.height(16.dp))
@@ -94,14 +96,6 @@ fun AppSidebar(
             Spacer(Modifier.height(16.dp))
             SidebarSection("Workspace")
             SidebarRow(AppIcons.Library, "Library", selected = selectedLibrary && selectedFolderId == ALL_FOLDERS, onClick = { onSelectFolder(ALL_FOLDERS); onNavigate(Screen.Notebooks) })
-            SidebarRow(
-                AppIcons.Cloud,
-                "Sync",
-                selected = screen == Screen.Account,
-                trailing = syncLabel,
-                status = syncState,
-                onClick = { onNavigate(Screen.Account) },
-            )
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(18.dp)); SidebarSection("Subjects")
                 if (LocalLibraryDragState.current?.item != null) {
@@ -112,7 +106,8 @@ fun AppSidebar(
                 folders.forEach { folder ->
                     Box(Modifier.librarySubjectDropTarget("sidebar-${folder.id}", folder.id, folder.name, priority = 100)) {
                         SidebarRow(AppIcons.FolderOpen, folder.name, selected = selectedLibrary && selectedFolderId == folder.id,
-                            trailing = folderCounts[folder.id]?.toString(), onClick = { onSelectFolder(folder.id); onNavigate(Screen.Notebooks) })
+                            trailing = folderCounts[folder.id]?.toString(), onClick = { onSelectFolder(folder.id); onNavigate(Screen.Notebooks) },
+                            onLongClick = { onSubjectActions(folder) }, onLongClickLabel = "Manage subject ${folder.name}")
                     }
                 }
                 SidebarRow(AppIcons.FolderPlus, "New subject", selected = false, muted = true, onClick = onAddFolder)
@@ -122,13 +117,14 @@ fun AppSidebar(
                 }
             }
             Hairline(Modifier.padding(vertical = 8.dp))
-            SidebarRow(AppIcons.Palette, "Appearance", selected = false, onClick = onAppearance)
+            SidebarRow(AppIcons.Settings, "Settings", selected = screen == Screen.Settings || screen == Screen.Account, onClick = onSettings)
         }
     }
 }
 
 @Composable private fun SidebarSection(text: String) = Text(text, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = NotePadTheme.tokens.ink3, modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp))
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SidebarRow(
     icon: ImageVector?,
@@ -139,16 +135,20 @@ fun SidebarRow(
     dot: Color? = null,
     muted: Boolean = false,
     status: SyncState? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
 ) {
     val t = NotePadTheme.tokens
     val interaction = remember { MutableInteractionSource() }
     val fill by animateColorAsState(if (selected) t.accentSoft else Color.Transparent, tween(Motion.medium), label = "sidebarRow")
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(fill).clickable(interaction, indication = null, role = Role.Button, onClick = onClick).semantics { this.selected = selected; role = Role.Button }.pressable(interaction).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(fill).combinedClickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick, onLongClick = onLongClick, onLongClickLabel = onLongClickLabel).semantics { this.selected = selected; role = Role.Button }.pressable(interaction).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         when { icon != null -> Icon(icon, null, tint = if (selected) t.accentInk else if (muted) t.ink3 else t.ink2, modifier = Modifier.size(19.dp)); dot != null -> Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(8.dp).clip(CircleShape).background(dot)) }; else -> Spacer(Modifier.width(0.dp)) }
         if (icon != null || dot != null) Spacer(Modifier.width(10.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal), color = if (selected) t.accentInk else if (muted) t.ink3 else t.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         trailing?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = t.ink3) }
         if (status != null) SyncStatusDot(status)
+        if (onLongClick != null) AppIconButton(AppIcons.MoreVertical, onLongClickLabel,
+            onClick = onLongClick, size = 36.dp, glyphSize = 16.dp, tint = t.ink3)
     }
 }
 

@@ -45,7 +45,7 @@ class ShellPhoneShots : RealAppShotsBase() {
 
     @Test fun account_dark_rtl() {
         RuntimeEnvironment.setQualifiers("+ar-ldrtl-${Devices.PHONE}")
-        rule.app(ThemeMode.DARK); rule.tapDesc("Open navigation"); rule.tap("Sync"); capture("Shell_account_dark_rtl")
+        rule.app(ThemeMode.DARK); rule.tapDesc("Open navigation"); rule.tap("Settings"); rule.tap("Sync & account"); capture("Shell_account_dark_rtl")
     }
 
     @Test fun sheet() { rule.app(); rule.tapDesc("New notebook"); capture("Shell_sheet") }
