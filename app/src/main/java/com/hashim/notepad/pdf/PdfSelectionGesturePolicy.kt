@@ -83,6 +83,11 @@ internal class PdfSelectionGestureTracker(
     var pointerType: PdfSelectionPointerType = PdfSelectionPointerType.UNKNOWN
         private set
 
+    var nativeReleaseObserved: Boolean = false
+        private set
+    var nativeCancellationObserved: Boolean = false
+        private set
+
     private var downX = 0f
     private var downY = 0f
     private var downAtMs = 0L
@@ -92,6 +97,8 @@ internal class PdfSelectionGestureTracker(
         downX = x
         downY = y
         downAtMs = atMs
+        nativeReleaseObserved = false
+        nativeCancellationObserved = false
         phase = if (PdfSelectionInputPolicy.acceptsHoldSelection(pointerType)) {
             PdfSelectionGesturePhase.PRESSED
         } else {
@@ -119,6 +126,7 @@ internal class PdfSelectionGestureTracker(
     }
 
     fun up(atMs: Long): PdfSelectionGesturePhase {
+        nativeReleaseObserved = true
         phase = when (phase) {
             PdfSelectionGesturePhase.PRESSED -> {
                 if (atMs - downAtMs >= holdTimeoutMs) PdfSelectionGesturePhase.COMPLETED
@@ -133,6 +141,7 @@ internal class PdfSelectionGestureTracker(
     }
 
     fun cancel(): PdfSelectionGesturePhase {
+        nativeCancellationObserved = true
         phase = PdfSelectionGesturePhase.CANCELED
         return phase
     }

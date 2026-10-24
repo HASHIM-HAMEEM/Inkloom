@@ -14,6 +14,14 @@ data class EditorToolbarOffset(val x: Int, val y: Int)
  * surface legitimately paints over the complete toolbar on wide screens.
  */
 object EditorLayoutPolicy {
+    /** Image manipulation owns input; do not show an apparently active pen dock at the same time. */
+    fun drawingDockVisible(collapsed: Boolean, imageEditing: Boolean): Boolean =
+        !collapsed && !imageEditing
+
+    /** Preserve the existing 8dp side margins without forcing a tablet-width bar onto a small phone. */
+    fun floatingBarWidthDp(windowWidthDp: Float, preferredWidthDp: Float): Float =
+        (windowWidthDp - 16f).coerceAtLeast(1f).coerceAtMost(preferredWidthDp.coerceAtLeast(1f))
+
     fun safeTopPx(
         systemTopPx: Int,
         headerHeightPx: Int,

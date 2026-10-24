@@ -6,6 +6,24 @@ import org.junit.Test
 
 class EditorLayoutPolicyTest {
     @Test
+    fun imageEditingHidesThePenDockWithoutChangingCollapsedPreference() {
+        assertTrue(EditorLayoutPolicy.drawingDockVisible(collapsed = false, imageEditing = false))
+        assertEquals(false, EditorLayoutPolicy.drawingDockVisible(collapsed = false, imageEditing = true))
+        assertEquals(false, EditorLayoutPolicy.drawingDockVisible(collapsed = true, imageEditing = false))
+        assertEquals(false, EditorLayoutPolicy.drawingDockVisible(collapsed = true, imageEditing = true))
+    }
+
+    @Test
+    fun floatingImageActionsNeverOverflowNarrowWindows() {
+        listOf(280f, 320f, 360f, 411f, 840f).forEach { window ->
+            val width = EditorLayoutPolicy.floatingBarWidthDp(window, 360f)
+            assertTrue(width > 0f)
+            assertTrue(width <= window - 16f)
+            assertTrue(width <= 360f)
+        }
+    }
+
+    @Test
     fun topDockStartsBelowTitleChrome() {
         assertEquals(
             92,

@@ -246,7 +246,9 @@ internal suspend fun precomposeReadPage(
     }
     val pdfBitmap = if (page.kind == PageKind.PDF && page.assetId != null) {
         val pageIndex = page.pdfPageIndex ?: 0
-        PdfRenderBitmapCache.memory.getBest(page.assetId, pageIndex, renderWidth) ?: try {
+        // A low-resolution fallback must not be baked into a composite carrying a sharp-width key.
+        // Otherwise a later sharp PDF render keeps reusing that blurry composite indefinitely.
+        PdfRenderBitmapCache.memory.getBestAtLeast(page.assetId, pageIndex, renderWidth) ?: try {
             loadPdfPageBitmap(context, repo, page.assetId, pageIndex, renderWidth, priority)
         } catch (cancelled: CancellationException) {
             throw cancelled

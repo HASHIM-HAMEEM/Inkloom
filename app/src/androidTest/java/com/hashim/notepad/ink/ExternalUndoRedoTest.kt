@@ -73,9 +73,9 @@ class ExternalUndoRedoTest {
             val move = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_MOVE, start.centerX() + 40f, start.centerY() + 20f, 0)
             val up = MotionEvent.obtain(0L, 20L, MotionEvent.ACTION_UP, start.centerX() + 40f, start.centerY() + 20f, 0)
             try {
-                assertTrue(view.onTouchEvent(down))
-                assertTrue(view.onTouchEvent(move))
-                assertTrue(view.onTouchEvent(up))
+                assertTrue(view.dispatchTouchEvent(down))
+                assertTrue(view.dispatchTouchEvent(move))
+                assertTrue(view.dispatchTouchEvent(up))
             } finally {
                 down.recycle(); move.recycle(); up.recycle()
             }

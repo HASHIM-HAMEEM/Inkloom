@@ -986,6 +986,7 @@ fun EditorScreen(
         val density = androidx.compose.ui.platform.LocalDensity.current
         val verticalToolbar = toolbarEdge == EditorToolbarEdge.START || toolbarEdge == EditorToolbarEdge.END
         val compactToolbar = maxWidth < 600.dp
+        val writingToolsVisible = EditorLayoutPolicy.drawingDockVisible(toolbarCollapsed, imageObjectEditMode)
         val narrowToolbar = maxWidth < 1024.dp
         val twoRowToolbar = !verticalToolbar && maxWidth < 720.dp
         val horizontalToolbarHeight = if (twoRowToolbar) 104.dp else TOOL_PILL_HEIGHT
@@ -1015,14 +1016,14 @@ fun EditorScreen(
             else -> sideToolbarClearance
         }
         val dockSafeTopPx = safeTopPx + with(density) { topToolbarClearance.roundToPx() }
-        val chromeInsetPx = if (!toolbarCollapsed && toolbarEdge == EditorToolbarEdge.TOP && toolbarSize.height > 0) {
+        val chromeInsetPx = if (writingToolsVisible && toolbarEdge == EditorToolbarEdge.TOP && toolbarSize.height > 0) {
             dockSafeTopPx + toolbarSize.height + toolbarGapPx
         } else {
             safeTopPx + with(density) { 48.dp.roundToPx() }
         }
         LaunchedEffect(surface, chromeInsetPx) { surface?.setTopInset(chromeInsetPx.toFloat()) }
         // Bottom overlays (page indicator, audio bar) must clear a bottom-docked tool pill.
-        val bottomDockClearance = if (toolbarEdge == EditorToolbarEdge.BOTTOM && toolbarSize.height > 0) {
+        val bottomDockClearance = if (writingToolsVisible && toolbarEdge == EditorToolbarEdge.BOTTOM && toolbarSize.height > 0) {
             with(density) { toolbarSize.height.toDp() } + 22.dp
         } else 16.dp
 
@@ -1383,7 +1384,7 @@ fun EditorScreen(
                 translationX = toolbarShiftXPx
                 translationY = toolbarShiftYPx
             }
-        if (!toolbarCollapsed) Surface(
+        if (writingToolsVisible) Surface(
             modifier = toolbarPanelModifier,
             shape = RoundedCornerShape(if (verticalToolbar) TOOL_PILL_HEIGHT / 2 else 18.dp),
             color = t.surface,
@@ -1568,7 +1569,7 @@ fun EditorScreen(
             }
         }
 
-        if (toolbarCollapsed) {
+        if (toolbarCollapsed && !imageObjectEditMode) {
             PillIconButton(
                 AppIcons.Expand,
                 "Show writing tools",
@@ -1625,7 +1626,7 @@ fun EditorScreen(
 
         Surface(
             modifier = Modifier.offset { IntOffset(with(density) { 12.dp.roundToPx() }, safeTopPx) }
-                .width((maxWidth - 24.dp).coerceAtLeast(320.dp))
+                .width((maxWidth - 24.dp).coerceAtLeast(0.dp))
                 .height(56.dp)
                 .graphicsLayer {
                     alpha = toolbarAlpha
@@ -1650,7 +1651,7 @@ fun EditorScreen(
                     tint = toolbarContentColor,
                     glyphSize = 22.dp,
                 )
-                if (toolbarCollapsed) {
+                if (toolbarCollapsed || imageObjectEditMode) {
                     Spacer(Modifier.weight(1f))
                 } else {
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
@@ -1766,7 +1767,9 @@ fun EditorScreen(
         if (hasSelection && selectionBounds != null) {
             val bounds = requireNotNull(selectionBounds)
             val density = androidx.compose.ui.platform.LocalDensity.current
-            val barWidth = if (imageObjectEditMode) 360.dp else 320.dp
+            val barWidth = EditorLayoutPolicy.floatingBarWidthDp(
+                maxWidth.value, if (imageObjectEditMode) 360f else 320f,
+            ).dp
             val barHeight = 56.dp
             val left = with(density) {
                 (bounds.centerX().toDp() + 12.dp - barWidth / 2)
@@ -1790,10 +1793,11 @@ fun EditorScreen(
                     val imageSelected = surface?.hasImageSelection() == true
                     if (imageObjectEditMode) {
                         Text(
-                            "Edit image",
+                            "Image · ink paused",
                             Modifier.padding(horizontal = 8.dp).weight(1.4f),
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         )
                         AppIconButton(
                             AppIcons.Check,

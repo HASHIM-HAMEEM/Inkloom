@@ -35,7 +35,7 @@ grep -q 'isMinifyEnabled = true' "$BUILD_FILE" || fail "release minification is 
 grep -q 'isShrinkResources = true' "$BUILD_FILE" || fail "release resource shrinking is not enabled"
 version_code="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' "$BUILD_FILE" | head -1)"
 [[ -n "$version_code" ]] || fail "numeric versionCode is missing"
-grep -q 'versionNameSuffix = "-nativeux1"' "$BUILD_FILE" || fail "native interaction preview suffix is missing"
+grep -Eq 'versionNameSuffix = "-[a-zA-Z0-9]+"' "$BUILD_FILE" || fail "distinct preview/test version suffix is missing"
 grep -q 'applicationIdSuffix = ".fullpreview"' "$BUILD_FILE" || fail "preview/releaseTest package suffix is missing"
 grep -q 'signingConfig = signingConfigs.getByName("debug")' "$BUILD_FILE" || fail "preview/releaseTest debug signing compatibility is missing"
 grep -q 'testBuildType = "nativeQa"' "$BUILD_FILE" || fail "nativeQa is not the instrumentation test build type"
