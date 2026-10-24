@@ -7,7 +7,10 @@ internal object PdfOcrPolicy {
     private const val MIN_SCRIPT_CONFIDENCE_FOR_RETRY = 45f
     private const val MIN_MIXED_ARABIC_CONFIDENCE = 20f
     private const val MIN_MIXED_LATIN_CONFIDENCE = 65f
-    private const val MIN_MIXED_LATIN_LETTERS = 2
+    private const val MIN_MIXED_LAYOUT_CONFIDENCE = 20f
+    private const val MIN_MIXED_LATIN_LETTERS = 1
+    private const val LINE_EVIDENCE_RATIO = 1.15f
+    private const val CONFIDENCE_TIE_BREAK = 15f
 
     /** 300 dpi for every script: on the bench Arabic at 300 dpi + preprocessing scored higher than 200 dpi, and Nastaliq needs the x-height. */
     fun renderDpi(language: String): Int = 300
@@ -89,23 +92,104 @@ internal object PdfOcrPolicy {
     }
 
     /**
-     * Merge independent Arabic and Latin passes for an Arabic notebook. The Arabic pass is the source of truth for
-     * Arabic-script words; the English pass supplies Latin words only when they are reasonably confident. A Latin
-     * token covering an Arabic box is treated as model competition and is discarded. This is deliberately a small,
-     * deterministic policy rather than a text correction layer.
+     * Merge independent Arabic and Latin passes for an Arabic notebook.
+     *
+     * The two models frequently return boxes for the same glyphs. A single Arabic confidence cutoff is not enough:
+     * the Arabic model can confidently turn an English translation into Arabic-looking text, while the English model
+     * can confidently return `Gall` over a real Arabic verse. Candidates are therefore compared only when their boxes
+     * overlap, using script-valid confidence evidence from the complete visual line. This is intentionally a bounded
+     * recognition policy, not a spelling or text correction layer.
      */
     fun mergeSeparatedArabicAndLatin(arabic: List<OcrBox>, english: List<OcrBox>): List<OcrBox> {
-        val keptArabic = arabic.filter { word ->
+        val arabicCandidates = arabic.filter { word ->
             containsArabicScript(word.text) && word.confidence >= MIN_MIXED_ARABIC_CONFIDENCE
         }
-        val acceptedLatin = english.filter { word ->
-            isLatinWord(word.text) && word.text.trim(*LATIN_PUNCTUATION).count { it.isLetter() } >= MIN_MIXED_LATIN_LETTERS &&
-                word.confidence >= MIN_MIXED_LATIN_CONFIDENCE
+        val latinCandidates = english.filter { word ->
+            isMixedLatinOrLayoutToken(word.text) && word.confidence >= mixedTokenMinimumConfidence(word.text)
         }
-        val addedLatin = acceptedLatin.filter { latin ->
-            keptArabic.none { arabicWord -> overlapOfSmaller(latin, arabicWord) >= MIN_OVERLAP }
+        val keptArabic = arabicCandidates.filter { arabicWord ->
+            latinCandidates.none { latinWord ->
+                competingRegion(latinWord, arabicWord) &&
+                    winnerForOverlap(arabicWord, latinWord, arabicCandidates, latinCandidates) == Script.LATIN
+            }
+        }
+        val addedLatin = latinCandidates.filter { latinWord ->
+            arabicCandidates.none { arabicWord ->
+                competingRegion(latinWord, arabicWord) &&
+                    winnerForOverlap(arabicWord, latinWord, arabicCandidates, latinCandidates) == Script.ARABIC
+            }
         }
         return orderForReading(keptArabic + addedLatin)
+    }
+
+    /** Include near-overlap on one visual line, where different script models can return slightly different heights. */
+    private fun competingRegion(first: OcrBox, second: OcrBox): Boolean =
+        overlapOfSmaller(first, second) >= MIN_OVERLAP ||
+            (sameVisualLine(first, second) && overlapOfSmaller(first, second) >= MIN_REGION_OVERLAP)
+
+    /** True for English words and compact digits/punctuation emitted by the English pass. */
+    internal fun isMixedLatinOrLayoutToken(text: String): Boolean {
+        val value = text.trim()
+        if (value.isEmpty() || value.any { containsArabicScript(it.toString()) }) return false
+        if (value.any { it.isLetter() && !isLatinLetter(it) }) return false
+        if (value.any { !isLatinLayoutCharacter(it) }) return false
+        val letters = value.count(::isLatinLetter)
+        val digits = value.any { it.isDigit() }
+        val punctuation = value.all { !it.isLetterOrDigit() }
+        return letters >= MIN_MIXED_LATIN_LETTERS || digits || punctuation
+    }
+
+    private fun mixedTokenMinimumConfidence(text: String): Float =
+        if (text.any(::isLatinLetter)) MIN_MIXED_LATIN_CONFIDENCE else MIN_MIXED_LAYOUT_CONFIDENCE
+
+    private fun isLatinLayoutCharacter(character: Char): Boolean =
+        (character.code < 128 && (character.isDigit() || character in LATIN_PUNCTUATION)) ||
+            isLatinLetter(character) || isCombiningMark(character) ||
+            character in MIXED_LAYOUT_PUNCTUATION ||
+            character == '\u2018' || character == '\u2019' || character == '\u2013' || character == '\u2014'
+
+    private fun isLatinLetter(character: Char): Boolean =
+        character.isLetter() && Character.UnicodeScript.of(character.code) == Character.UnicodeScript.LATIN
+
+    private fun isCombiningMark(character: Char): Boolean =
+        Character.getType(character.code) == Character.NON_SPACING_MARK.toInt() ||
+            Character.getType(character.code) == Character.COMBINING_SPACING_MARK.toInt() ||
+            Character.getType(character.code) == Character.ENCLOSING_MARK.toInt()
+
+    private enum class Script { ARABIC, LATIN }
+
+    /** Resolve one overlapping pair using confidence evidence from its visual line, not just the pair's scores. */
+    private fun winnerForOverlap(
+        arabic: OcrBox,
+        latin: OcrBox,
+        arabicCandidates: List<OcrBox>,
+        latinCandidates: List<OcrBox>,
+    ): Script? {
+        val arabicEvidence = lineEvidence(arabic, arabicCandidates, Script.ARABIC)
+        val latinEvidence = lineEvidence(latin, latinCandidates, Script.LATIN)
+        if (arabicEvidence > latinEvidence * LINE_EVIDENCE_RATIO) return Script.ARABIC
+        if (latinEvidence > arabicEvidence * LINE_EVIDENCE_RATIO) return Script.LATIN
+        return when {
+            arabic.confidence - latin.confidence >= CONFIDENCE_TIE_BREAK -> Script.ARABIC
+            latin.confidence - arabic.confidence >= CONFIDENCE_TIE_BREAK -> Script.LATIN
+            else -> null
+        }
+    }
+
+    /** Squared confidence keeps many weak model fragments from outweighing a few strong script-valid words. */
+    private fun lineEvidence(candidate: OcrBox, candidates: List<OcrBox>, script: Script): Float =
+        candidates.filter { sameVisualLine(candidate, it) }.sumOf { word ->
+            val normalized = (word.confidence / 100f).coerceIn(0f, 1f)
+            val layoutWeight = if (script == Script.LATIN && word.text.all { !it.isLetterOrDigit() }) 0.25f else 1f
+            (normalized * normalized * layoutWeight).toDouble()
+        }.toFloat()
+
+    private fun sameVisualLine(first: OcrBox, second: OcrBox): Boolean {
+        val firstCenter = (first.top + first.bottom) / 2f
+        val secondCenter = (second.top + second.bottom) / 2f
+        val firstHeight = (first.bottom - first.top).coerceAtLeast(1)
+        val secondHeight = (second.bottom - second.top).coerceAtLeast(1)
+        return abs(firstCenter - secondCenter) <= maxOf(6f, 0.5f * maxOf(firstHeight, secondHeight))
     }
 
     /**
@@ -148,7 +232,9 @@ internal object PdfOcrPolicy {
     private const val MIN_CONFIDENCE_TO_TRUST_ARABIC = 65.0
     private const val MIN_LATIN_CONFIDENCE = 80f
     private const val MIN_OVERLAP = 0.4f
+    private const val MIN_REGION_OVERLAP = 0.25f
     private val LATIN_PUNCTUATION = charArrayOf('.', ',', ';', ':', '(', ')', '[', ']', '"', '\'')
+    private val MIXED_LAYOUT_PUNCTUATION = charArrayOf('!', '?', '&', '%', '/', '+', '-')
 
     private fun arabicWordCount(words: List<OcrBox>): Int =
         words.count { word -> word.text.any { it in '\u0600'..'\u06ff' } }

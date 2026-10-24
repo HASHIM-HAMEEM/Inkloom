@@ -141,35 +141,80 @@ class PdfOcrPolicyTest {
     @Test
     fun separatedArabicAndEnglishPassKeepsBothScriptsAndDropsCompetition() {
         val Arabic = OcrBox("التوحيد", 80, 24, 140, 44, 78f)
+        val ArabicNeighbor = OcrBox("الحمد", 0, 24, 60, 44, 82f)
         val title = OcrBox("Jawhara", 10, 0, 70, 20, 92f)
         val translation = OcrBox("Upon", 10, 50, 50, 68, 88f)
         val competingLatin = OcrBox("Gall", 80, 24, 140, 44, 95f)
         val lowConfidenceLatin = OcrBox("noise", 160, 0, 200, 20, 64f)
 
         val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(
-            arabic = listOf(Arabic),
+            arabic = listOf(Arabic, ArabicNeighbor),
             english = listOf(title, translation, competingLatin, lowConfidenceLatin),
         )
 
-        assertEquals(listOf(title, Arabic, translation), merged)
+        assertEquals(listOf(title, Arabic, ArabicNeighbor, translation), merged)
         assertTrue(merged.any { PdfOcrPolicy.containsArabicScript(it.text) })
         assertTrue(merged.any { PdfOcrPolicy.isLatinWord(it.text) })
     }
 
     @Test
-    fun separatedPassRejectsArabicNoiseAndVeryShortLatinTokens() {
+    fun separatedPassUsesLineEvidenceToPreferRealEnglishOverArabicNoise() {
+        val arabicNoise = listOf(
+            OcrBox("عع", 0, 0, 20, 20, 24f),
+            OcrBox("طم", 22, 0, 42, 20, 31f),
+        )
+        val englishLine = listOf(
+            OcrBox("All", 0, 0, 28, 20, 96f),
+            OcrBox("praise", 30, 0, 75, 20, 97f),
+        )
+        val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(arabicNoise, englishLine)
+        assertEquals(englishLine, merged)
+    }
+
+    @Test
+    fun separatedPassKeepsGenuineArabicOverFalseLatinAndRetainsLayoutTokens() {
         val validArabic = OcrBox("الحمد", 0, 0, 40, 20, 20f)
         val weakArabic = OcrBox("ع", 50, 0, 60, 20, 19f)
+        val genuineArabicNeighbor = OcrBox("لله", 42, 0, 78, 20, 84f)
+        val genuineArabicThird = OcrBox("على", 82, 0, 118, 20, 82f)
+        val falseLatin = OcrBox("Gall", 42, 0, 78, 20, 96f)
         val shortLatin = OcrBox("A", 0, 30, 10, 45, 99f)
         val punctuationOnly = OcrBox("...", 20, 30, 40, 45, 99f)
-        val validLatin = OcrBox("Allah", 50, 30, 90, 45, 65f)
+        val date = OcrBox("1428", 42, 30, 75, 45, 88f)
+        val validLatin = OcrBox("Allah", 80, 30, 125, 45, 65f)
 
         val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(
-            arabic = listOf(validArabic, weakArabic),
-            english = listOf(shortLatin, punctuationOnly, validLatin),
+            arabic = listOf(validArabic, weakArabic, genuineArabicNeighbor, genuineArabicThird),
+            english = listOf(falseLatin, shortLatin, punctuationOnly, date, validLatin),
         )
 
-        assertEquals(listOf(validArabic, validLatin), merged)
+        assertEquals(listOf(genuineArabicThird, genuineArabicNeighbor, validArabic, shortLatin, punctuationOnly, date, validLatin), merged)
+        assertFalse(merged.contains(falseLatin))
+        assertFalse(merged.contains(weakArabic))
+    }
+
+    @Test
+    fun separatedPassPreservesRtlOrderAfterCompetition() {
+        val rightArabic = OcrBox("يمين", 80, 0, 120, 20, 88f)
+        val leftArabic = OcrBox("يسار", 20, 0, 60, 20, 86f)
+        val falseLatin = OcrBox("Gall", 80, 0, 120, 20, 96f)
+        val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(
+            arabic = listOf(leftArabic, rightArabic),
+            english = listOf(falseLatin),
+        )
+        assertEquals(listOf(rightArabic, leftArabic), merged)
+    }
+
+    @Test
+    fun separatedPassRetainsUnicodeLatinTransliterationsButNotArabicMarks() {
+        val imam = OcrBox("Imām", 0, 0, 40, 18, 92f)
+        val decomposed = OcrBox("Laqa\u0304ni", 45, 0, 95, 18, 91f)
+        val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(emptyList(), listOf(imam, decomposed))
+
+        assertEquals(listOf(imam, decomposed), merged)
+        assertTrue(PdfOcrPolicy.isMixedLatinOrLayoutToken("Ibrāhīm"))
+        assertTrue(PdfOcrPolicy.isMixedLatinOrLayoutToken("al-Laqa\u0304ni"))
+        assertFalse(PdfOcrPolicy.isMixedLatinOrLayoutToken("a\u064e"))
     }
 
     @Test
