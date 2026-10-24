@@ -13,6 +13,15 @@ class PdfOcrPolicyTest {
     }
 
     @Test
+    fun ArabicMixedPagesUseBoundedSeparatedPassesButUrduRoutingIsUnchanged() {
+        assertTrue(PdfOcrPolicy.shouldUseSeparatedArabicPass("ara+eng"))
+        assertTrue(PdfOcrPolicy.shouldUseSeparatedArabicPass("ara"))
+        assertFalse(PdfOcrPolicy.shouldUseSeparatedArabicPass("eng"))
+        assertFalse(PdfOcrPolicy.shouldUseSeparatedArabicPass("urd"))
+        assertFalse(PdfOcrPolicy.shouldUseSeparatedArabicPass("fas+eng"))
+    }
+
+    @Test
     fun arabicPagesUseLowerRenderDpiWhileOtherLanguagesKeepStandardDpi() {
         assertEquals(300, PdfOcrPolicy.renderDpi("ar"))
         assertEquals(300, PdfOcrPolicy.renderDpi("ar-SA"))
@@ -127,6 +136,40 @@ class PdfOcrPolicyTest {
         assertEquals(listOf(rightUrdu, middleUrdu, leftEnglish), merged)
         assertEquals(setOf(rightUrdu, middleUrdu, leftEnglish), merged.toSet())
         assertTrue(merged.all { it.right > it.left && it.confidence in 0f..100f })
+    }
+
+    @Test
+    fun separatedArabicAndEnglishPassKeepsBothScriptsAndDropsCompetition() {
+        val Arabic = OcrBox("التوحيد", 80, 24, 140, 44, 78f)
+        val title = OcrBox("Jawhara", 10, 0, 70, 20, 92f)
+        val translation = OcrBox("Upon", 10, 50, 50, 68, 88f)
+        val competingLatin = OcrBox("Gall", 80, 24, 140, 44, 95f)
+        val lowConfidenceLatin = OcrBox("noise", 160, 0, 200, 20, 64f)
+
+        val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(
+            arabic = listOf(Arabic),
+            english = listOf(title, translation, competingLatin, lowConfidenceLatin),
+        )
+
+        assertEquals(listOf(title, Arabic, translation), merged)
+        assertTrue(merged.any { PdfOcrPolicy.containsArabicScript(it.text) })
+        assertTrue(merged.any { PdfOcrPolicy.isLatinWord(it.text) })
+    }
+
+    @Test
+    fun separatedPassRejectsArabicNoiseAndVeryShortLatinTokens() {
+        val validArabic = OcrBox("الحمد", 0, 0, 40, 20, 20f)
+        val weakArabic = OcrBox("ع", 50, 0, 60, 20, 19f)
+        val shortLatin = OcrBox("A", 0, 30, 10, 45, 99f)
+        val punctuationOnly = OcrBox("...", 20, 30, 40, 45, 99f)
+        val validLatin = OcrBox("Allah", 50, 30, 90, 45, 65f)
+
+        val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(
+            arabic = listOf(validArabic, weakArabic),
+            english = listOf(shortLatin, punctuationOnly, validLatin),
+        )
+
+        assertEquals(listOf(validArabic, validLatin), merged)
     }
 
     @Test

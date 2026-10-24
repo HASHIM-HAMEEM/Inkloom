@@ -5,6 +5,9 @@ import kotlin.math.abs
 internal object PdfOcrPolicy {
     private const val MIN_ARABIC_WORDS_FOR_RETRY = 3
     private const val MIN_SCRIPT_CONFIDENCE_FOR_RETRY = 45f
+    private const val MIN_MIXED_ARABIC_CONFIDENCE = 20f
+    private const val MIN_MIXED_LATIN_CONFIDENCE = 65f
+    private const val MIN_MIXED_LATIN_LETTERS = 2
 
     /** 300 dpi for every script: on the bench Arabic at 300 dpi + preprocessing scored higher than 200 dpi, and Nastaliq needs the x-height. */
     fun renderDpi(language: String): Int = 300
@@ -22,6 +25,11 @@ internal object PdfOcrPolicy {
 
     fun shouldRetryArabicWithSingleBlock(language: String, words: List<OcrBox>): Boolean =
         shouldRetryWithSingleBlock(language, words)
+
+    /** Arabic pages commonly contain English titles, translations, URLs, and footnotes. Keep the models from
+     * competing over the same glyphs: run one bounded pass per script and merge only script-valid words. */
+    fun shouldUseSeparatedArabicPass(language: String): Boolean =
+        language.split('+').any { it == "ara" }
 
     /** Retry layout only for Arabic-script pages whose automatic layout is sparse or visibly weak. */
     fun shouldRetryWithSingleBlock(language: String, words: List<OcrBox>): Boolean {
@@ -78,6 +86,26 @@ internal object PdfOcrPolicy {
             keptUrdu.none { overlapOfSmaller(latin, it) > MIN_OVERLAP && it.confidence >= latin.confidence }
         }
         return orderForReading(keptUrdu + addedLatin)
+    }
+
+    /**
+     * Merge independent Arabic and Latin passes for an Arabic notebook. The Arabic pass is the source of truth for
+     * Arabic-script words; the English pass supplies Latin words only when they are reasonably confident. A Latin
+     * token covering an Arabic box is treated as model competition and is discarded. This is deliberately a small,
+     * deterministic policy rather than a text correction layer.
+     */
+    fun mergeSeparatedArabicAndLatin(arabic: List<OcrBox>, english: List<OcrBox>): List<OcrBox> {
+        val keptArabic = arabic.filter { word ->
+            containsArabicScript(word.text) && word.confidence >= MIN_MIXED_ARABIC_CONFIDENCE
+        }
+        val acceptedLatin = english.filter { word ->
+            isLatinWord(word.text) && word.text.trim(*LATIN_PUNCTUATION).count { it.isLetter() } >= MIN_MIXED_LATIN_LETTERS &&
+                word.confidence >= MIN_MIXED_LATIN_CONFIDENCE
+        }
+        val addedLatin = acceptedLatin.filter { latin ->
+            keptArabic.none { arabicWord -> overlapOfSmaller(latin, arabicWord) >= MIN_OVERLAP }
+        }
+        return orderForReading(keptArabic + addedLatin)
     }
 
     /**

@@ -15,7 +15,7 @@ import java.io.File
 class PdfOcrEngine(private val context: Context) : AutoCloseable {
     private val api = TessBaseAPI()
     private var initializedLanguage: String? = null
-    /** Separate English-only engine for Urdu pages, so switching urd <-> eng never reloads the 8 MB Urdu model per page. */
+    /** Separate English-only engine for mixed Arabic/Urdu pages, so Latin recovery never competes in the script pass. */
     private var latinApi: TessBaseAPI? = null
 
     fun recognize(bitmap: Bitmap, language: String): List<OcrBox> {
@@ -23,6 +23,7 @@ class PdfOcrEngine(private val context: Context) : AutoCloseable {
         val grayscale = preprocess(grayscale(bitmap))
         try {
             if (PdfOcrPolicy.isUrduPass(language)) return recognizeUrdu(grayscale)
+            if (PdfOcrPolicy.shouldUseSeparatedArabicPass(language)) return recognizeArabicMixed(grayscale)
             val arabicPass = recognizeBest(grayscale, language)
             val urduAvailable = File(File(context.filesDir, "tessdata"), "urd.traineddata").isFile
             if (!PdfOcrPolicy.shouldRetryWithUrdu(language, arabicPass, urduAvailable)) return arabicPass
@@ -36,6 +37,19 @@ class PdfOcrEngine(private val context: Context) : AutoCloseable {
             api.clear()
             latinApi?.clear()
         }
+    }
+
+    /** Run at most one Arabic and one English recognition pass. Keeping the models separate prevents English from
+     * winning Arabic glyphs as Latin-looking junk (and vice versa), while the policy restores page reading order. */
+    private fun recognizeArabicMixed(grayscale: Bitmap): List<OcrBox> {
+        val arabic = recognizeBest(grayscale, "ara")
+        val english = runCatching { recognizeLatin(grayscale) }.getOrElse { error ->
+            Log.w(TAG, "English pass for Arabic mixed page failed; keeping Arabic words only", error)
+            return arabic.filter { PdfOcrPolicy.containsArabicScript(it.text) }
+        }
+        val merged = PdfOcrPolicy.mergeSeparatedArabicAndLatin(arabic, english)
+        Log.i(TAG, "Arabic mixed OCR separated passes arabic=${arabic.size} english=${english.size} merged=${merged.size}")
+        return merged
     }
 
     /** Urdu-only pass, then confident English words merged in (see [PdfOcrPolicy.mergeLatinWords]). */
@@ -52,7 +66,7 @@ class PdfOcrEngine(private val context: Context) : AutoCloseable {
             val initialized = runCatching { created.init(context.filesDir.absolutePath, "eng") }.getOrDefault(false)
             if (!initialized) {
                 created.recycle()
-                throw IllegalStateException("Could not initialize English OCR model for Urdu pages")
+                throw IllegalStateException("Could not initialize English OCR model for mixed-script pages")
             }
             latinApi = created
         }
