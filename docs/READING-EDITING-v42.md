@@ -34,7 +34,7 @@ OCR-backed scans still provide word boxes rather than genuine per-character glyp
 
 Arabic recognition now uses independent Arabic and English passes with geometry-aware script competition. Confident English is no longer automatically discarded merely because the Arabic model returned overlapping Arabic-looking noise. Script-valid confidence evidence from a visual line helps retain genuine Arabic instead of isolated Latin hallucinations. Numbers, footnote/date tokens, single-letter English words and Latin transliteration with combining diacritics are retained. Urdu-specific routing remains unchanged.
 
-The supplied page was processed offline from its original pixels, without re-viewing or publicly uploading it. The diagnostic merge retained 143 boxes: 26 Arabic, 104 Latin-word and 13 layout-only boxes. These counts and confidence averages are **not accuracy measurements**. The page lacks a complete verified transcription, so no CER/WER or perfect-recognition claim is made. Desktop model/box comparison is not Android JNI validation.
+The supplied page was processed offline from its original pixels, without re-viewing or publicly uploading it. The diagnostic merge retained 143 boxes: 26 Arabic, 104 Latin-word and 13 layout-only boxes. The English translation lines are more readable in this offline result, but the Arabic still contains incorrect words and misses the fifth verse; some footnote/year text is also absent. The OCR work is therefore an improvement in mixed-script handling, not a completed accuracy fix. These counts and confidence averages are **not accuracy measurements**. The page lacks a complete verified transcription, so no CER/WER or perfect-recognition claim is made. Desktop model/box comparison is not Android JNI validation.
 
 Existing recognized pages are not silently overwritten on installation. Select the appropriate Arabic recognition language and explicitly rerun **Recognize** for the affected page/document to replace old OCR results. Calligraphy, small diacritics, damaged scans and difficult handwriting remain limitations.
 
@@ -45,3 +45,7 @@ The v42 preview uses package `com.hashim.notepad.fullpreview`, version code `42`
 The complete source archive excludes local configuration, private keys/passwords, user media, database files, APKs and build caches. The original supplied image/video and OCR diagnostic artifacts are not committed to Git.
 
 The final delivery's `validation.json` records actual full-suite totals, source revision, artifact sizes/hashes and signing/alignment checks. Host regression and screenshot tests do not substitute for a real Nothing-phone/Xiaomi-tablet test. Native image input, stylus behavior and PDF scrolling performance remain device checks; existing PDF-dependent host fixture skips are disclosed in the validation totals.
+
+## Final verified delivery
+
+The final full host suite recorded **423 passed, 8 skipped, 0 failures and 0 errors** (431 test cases). The eight existing skips involve native-PDF host fixture limitations. Android image-gesture tests compiled but were not executed on a physical device. The ARM64 preview is **36.4 MB**, and its signer matches the v41 preview; 16 KiB ZIP alignment was verified. The final R8 mapping is retained for subsequent crash-report retracing.
