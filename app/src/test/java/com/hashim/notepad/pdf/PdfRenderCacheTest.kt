@@ -1,0 +1,68 @@
+package com.hashim.notepad.pdf
+
+import android.graphics.Bitmap
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlinx.coroutines.runBlocking
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class PdfRenderCacheTest {
+    @Test
+    fun requestPlanKeepsVisiblePagesFirstAndBoundsNeighbors() {
+        val plan = pdfRenderRequestPlan(
+            pageCount = 20,
+            currentIndex = 8,
+            visibleIndices = setOf(8, 9, 7),
+            maxPrefetchPages = 2,
+        )
+
+        assertEquals(listOf(8, 7, 9, 6, 10), plan.map { it.pageIndex })
+        assertTrue(plan.take(3).all { it.priority == PdfRenderPriority.VISIBLE })
+        assertTrue(plan.drop(3).all { it.priority == PdfRenderPriority.PREFETCH })
+    }
+
+    @Test
+    fun requestPlanDropsInvalidVisibleIndicesAndDoesNotGrowForLargeDocuments() {
+        val plan = pdfRenderRequestPlan(
+            pageCount = 100_000,
+            currentIndex = 50_000,
+            visibleIndices = setOf(-1, 50_000, 100_000),
+            maxPrefetchPages = 2,
+        )
+
+        assertEquals(listOf(50_000, 49_999, 50_001), plan.map { it.pageIndex })
+        assertEquals(3, plan.size)
+    }
+
+    @Test
+    fun cacheChoosesSharperVariantForSmallerRequestWithoutHidingSharpVariant() {
+        val cache = PdfBitmapCache(maxBytes = 16 * 1024 * 1024)
+        val low = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888)
+        val sharp = Bitmap.createBitmap(1200, 1200, Bitmap.Config.ARGB_8888)
+        cache.put(PdfBitmapKey("asset", 2, 400), low)
+        cache.put(PdfBitmapKey("asset", 2, 1200), sharp)
+
+        assertSame(sharp, cache.getBest("asset", 2, 800))
+        assertSame(sharp, cache.getBest("asset", 2, 1600))
+        assertSame(sharp, cache.getBestAtLeast("asset", 2, 800))
+        assertNull(cache.getBestAtLeast("asset", 2, 1600))
+        assertTrue(shouldReplacePdfBitmap(low, sharp))
+        assertFalse(shouldReplacePdfBitmap(sharp, low))
+    }
+
+    @Test
+    fun schedulerCanDropPrefetchButNeverDropsVisibleWork() = runBlocking {
+        val scheduler = PdfRenderScheduler(maxQueued = 0)
+
+        assertNull(scheduler.run(PdfRenderPriority.PREFETCH) { 1 })
+        assertEquals(2, scheduler.run(PdfRenderPriority.VISIBLE) { 2 })
+    }
+}

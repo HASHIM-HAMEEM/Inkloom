@@ -122,6 +122,8 @@ import com.hashim.notepad.pdf.PdfWordSnap
 import com.hashim.notepad.pdf.PdfSelectionHandle
 import com.hashim.notepad.pdf.PdfSelectionLoadToken
 import com.hashim.notepad.pdf.PdfiumDispatcher
+import com.hashim.notepad.pdf.PdfRenderPriority
+import com.hashim.notepad.pdf.pdfRenderRequestPlan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -499,18 +501,27 @@ fun PdfReadScreen(
                             minOf(it.offset + it.size, layout.viewportEndOffset) -
                                 maxOf(it.offset, layout.viewportStartOffset)
                         }?.index ?: return@collectLatest
-                        val prefetch = (current - 2..current + 2).filter { it in pages.indices }
-                        prefetch.forEach { index ->
+                        val renderPlan = pdfRenderRequestPlan(
+                            pageCount = pages.size,
+                            currentIndex = current,
+                            visibleIndices = visible,
+                            maxPrefetchPages = 2,
+                        )
+                        renderPlan.forEach { request ->
+                            val index = request.pageIndex
                             val page = pages[index]
                             val displayWidth = if (fitPage) minOf(pageWidth, maxHeight * page.displayWidthPt / page.displayHeightPt) else pageWidth
-                            val widthPx = with(density) { (displayWidth * 0.25f).roundToPx() }
-                            precomposeReadPage(context, repo, page, widthPx, pagePaper, bookmarkColor)
-                        }
-                        visible.forEach { index ->
-                            val page = pages[index]
-                            val displayWidth = if (fitPage) minOf(pageWidth, maxHeight * page.displayWidthPt / page.displayHeightPt) else pageWidth
-                            val widthPx = with(density) { (displayWidth * zoom).roundToPx() }
-                            precomposeReadPage(context, repo, page, widthPx, pagePaper, bookmarkColor)
+                            val renderScale = if (request.priority == PdfRenderPriority.VISIBLE) zoom else 0.5f
+                            val widthPx = with(density) { (displayWidth * renderScale).roundToPx() }
+                            precomposeReadPage(
+                                context,
+                                repo,
+                                page,
+                                widthPx,
+                                pagePaper,
+                                bookmarkColor,
+                                request.priority,
+                            )
                         }
                         settledPages = visible
                     }
