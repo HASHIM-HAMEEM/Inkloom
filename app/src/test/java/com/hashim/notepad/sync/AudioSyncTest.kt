@@ -31,17 +31,31 @@ import kotlin.random.Random
 class AudioSyncTest {
     private lateinit var context: Context
     private lateinit var repo: NotePadRepository
+    private lateinit var authSecrets: JceProtectedSecretStore
     private val key = Random(11).nextBytes(32)
+    private val fixtureUser = "audio-fixture-user"
 
     @Before fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        context.getSharedPreferences("notepad.auth", Context.MODE_PRIVATE).edit().clear().commit()
+        authSecrets = JceProtectedSecretStore(
+            context.getSharedPreferences("audio-captured-protected-session", Context.MODE_PRIVATE).also { it.edit().clear().commit() },
+            ByteArray(32) { (it + 53).toByte() },
+        )
+        authSecrets.write(
+            ProtectedSecretNames.AUTH_SESSION,
+            JSONObject().put("user_id", fixtureUser).put("email", "audio@example.test")
+                .put("access_token", "audio-token").put("refresh_token", "audio-refresh")
+                .put("expires_at", System.currentTimeMillis() + 3_600_000)
+                .toString().toByteArray(Charsets.UTF_8),
+        )
         NotePadRepository::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         context.deleteDatabase("notepad.db")
         repo = NotePadRepository.get(context)
     }
 
-    private fun engine() = SyncEngine(context, repo, AuthManager(context)) { key }
+    private fun engine() = SyncEngine(context, repo, AuthManager(context, authSecrets)) { key }
     private fun base(id: String, updated: String) = JSONObject().apply {
         put("id", id); put("updated_at", updated)
     }
@@ -148,7 +162,12 @@ class AudioSyncTest {
         }
         // Simulate completed uploads without making network requests or touching real Supabase objects.
         db.execSQL("update assets set storage_key = 'test-user/' || id where kind = 'audio'")
-        db.delete("outbox", "table_name = 'assets'", null)
+        val generatedAssetOutboxIds = db.rawQuery("select row_id from outbox where table_name = 'assets'", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        generatedAssetOutboxIds.forEach { assetId ->
+            db.delete("outbox", "table_name = ? and row_id = ?", arrayOf("assets", assetId))
+        }
         sync.ensureAudioAssets()
         assertEquals(0L, DatabaseUtils.queryNumEntries(db, "outbox", "table_name = 'assets'"))
         val encoded = sync.encodeRow("recordings", mapOf("id" to id, "notebook_id" to notebook,
@@ -189,8 +208,12 @@ class AudioSyncTest {
         repo.createAudioRecording(id, notebook, "Local", startedAt = 1)
         repo.helper.writableDatabase.execSQL("update recordings set segments = ?, updated_at = 1 where id = ?",
             arrayOf("[\"original.m4a\"]", id))
+        val sync = engine()
+        // The local recording is an acknowledged baseline; do not let its intentional fixture
+        // outbox conflict short-circuit the real missing-segment guard.
+        acknowledgeAlreadySyncedFixture(sync, repo, fixtureUser, "recordings", id, serverVersion = 0L)
         val remote = recording(id, notebook).put("asset_ids_enc", SyncEngine.hex(Crypto.encryptText(key, "[\"missing\"]")))
-        assertThrows(IOException::class.java) { engine().applyRemote("recordings", remote, key, "unused") }
+        assertThrows(IOException::class.java) { sync.applyRemote("recordings", remote, key, "unused") }
         repo.helper.readableDatabase.rawQuery("select segments from recordings where id = ?", arrayOf(id)).use { c ->
             c.moveToFirst(); assertEquals("[\"original.m4a\"]", c.getString(0))
         }

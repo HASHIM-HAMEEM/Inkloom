@@ -55,13 +55,15 @@ import com.hashim.notepad.pdf.PdfPageSource
 import com.hashim.notepad.pdf.PdfMarkGeometry
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import com.hashim.notepad.pdf.PdfBitmapKey
+import com.hashim.notepad.pdf.PdfCompositeKey
+import com.hashim.notepad.pdf.PDFIUM_RENDER_REVISION
 import com.hashim.notepad.pdf.PdfRenderBitmapCache
+import com.hashim.notepad.pdf.PdfRenderFlightRegistry
 import com.hashim.notepad.pdf.PdfRenderPriority
 import com.hashim.notepad.pdf.PdfRenderScheduler
 import com.hashim.notepad.pdf.shouldReplacePdfBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import android.os.SystemClock
@@ -76,14 +78,25 @@ import java.security.MessageDigest
 import kotlin.math.roundToInt
 
 /** Small memory caches front the persistent WebP cache used by library covers. */
-private object PreviewCache {
+internal object PreviewCache {
     // Keep decoded PDF pages and composed thumbnails bounded independently. The old cache used
     // one eighth of the heap for each cache, which could retain hundreds of full-page bitmaps.
-    val composites = object : LruCache<String, Bitmap>(24 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    val composites = object : LruCache<PdfCompositeKey, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: PdfCompositeKey, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
     }
     val strokes = LruCache<String, List<Stroke>>(64)
     val renderer: CanvasStrokeRenderer by lazy { CanvasStrokeRenderer.create(InkTextures.textureStore) }
+
+    fun trimMemory(level: Int) {
+        val targetKb = if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) 0 else 12 * 1024
+        composites.trimToSize(targetKb)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) strokes.evictAll()
+    }
+}
+
+internal fun trimPreviewCaches(level: Int) {
+    PreviewCache.trimMemory(level)
+    PdfRenderBitmapCache.memory.trimMemory(level)
 }
 
 internal const val MAX_PDF_PREVIEW_WIDTH_PX = 3072
@@ -107,7 +120,7 @@ internal suspend fun loadPdfPageBitmap(
         assetId = assetId,
         pageIndex = pageIndex,
         renderWidth = renderWidth,
-        priority = PdfRenderPriority.VISIBLE,
+    priority = PdfRenderPriority.VISIBLE,
     )
 }
 
@@ -119,41 +132,45 @@ private suspend fun loadPdfPageBitmap(
     renderWidth: Int,
     priority: PdfRenderPriority,
 ): Bitmap? {
-    val bitmapKey = PdfBitmapKey(assetId, pageIndex, renderWidth)
-    PdfRenderBitmapCache.memory.getBestAtLeast(assetId, pageIndex, renderWidth)?.let { return it }
+    // Resolve the repository identity before every cache lookup. Asset IDs are stable across
+    // same-ID sync replacement, while sha256 is the source revision that makes old pixels unsafe.
+    val asset = repo.asset(assetId) ?: return null
+    val bitmapKey = PdfBitmapKey(
+        assetId = assetId,
+        pageIndex = pageIndex,
+        widthPx = renderWidth,
+        sourceRevision = asset.sha256,
+        nativeRevision = PDFIUM_RENDER_REVISION,
+    )
+    PdfRenderBitmapCache.memory.getBestAtLeast(
+        assetId,
+        pageIndex,
+        renderWidth,
+        asset.sha256,
+        PDFIUM_RENDER_REVISION,
+    )?.let { return it }
     // The reader, its prefetch and the library cover often ask for the same rendition at once;
     // let one caller do the PDFium work and hand the result to the others.
-    val inFlightKey = "$assetId:$pageIndex:$renderWidth"
-    val mine = CompletableDeferred<Bitmap?>()
-    val existing = inFlightPdfRenders.putIfAbsent(inFlightKey, mine)
-    if (existing != null) return existing.await()
-    try {
-        val bitmap = pdfRenderScheduler.run(priority) {
-            loadPdfPageBitmapUncached(context, repo, assetId, pageIndex, renderWidth, bitmapKey)
+    return inFlightPdfRenders.load(bitmapKey) {
+        pdfRenderScheduler.run(priority) {
+            loadPdfPageBitmapUncached(context, repo, asset, pageIndex, renderWidth, bitmapKey)
         }
-        mine.complete(bitmap)
-        return bitmap
-    } catch (error: Throwable) {
-        mine.completeExceptionally(error)
-        throw error
-    } finally {
-        inFlightPdfRenders.remove(inFlightKey, mine)
     }
 }
 
-private val inFlightPdfRenders = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+private val inFlightPdfRenders = PdfRenderFlightRegistry()
 
 private suspend fun loadPdfPageBitmapUncached(
     context: android.content.Context,
     repo: NotePadRepository,
-    assetId: String,
+    asset: com.hashim.notepad.data.Asset,
     pageIndex: Int,
     renderWidth: Int,
     bitmapKey: PdfBitmapKey,
 ): Bitmap? {
-    val asset = repo.asset(assetId) ?: return null
+    if (!isCurrentAsset(repo, asset)) return null
     val started = SystemClock.elapsedRealtime()
-    val cacheFile = previewFile(context, assetId, pageIndex, renderWidth)
+    val cacheFile = previewFile(context, asset.id, pageIndex, renderWidth, asset.sha256, bitmapKey.nativeRevision)
     val fromDisk = if (cacheFile.isFile) {
         withContext(Dispatchers.IO) { BitmapFactory.decodeFile(cacheFile.absolutePath) }
     } else null
@@ -162,18 +179,26 @@ private suspend fun loadPdfPageBitmapUncached(
             PdfSourceCache.withSource(
                 context,
                 File(asset.localPath),
-                com.hashim.notepad.pdf.PdfPasswordVault(context).read(assetId),
+                com.hashim.notepad.pdf.PdfPasswordVault(context).read(asset.id),
+                asset.sha256,
             ) { it.render(pageIndex, renderWidth) }
         }
+        if (!isCurrentAsset(repo, asset)) return null
         PreviewDiskWriter.persist(cacheFile, rendered)
         rendered
     }
+    if (!isCurrentAsset(repo, asset)) return null
     PdfRenderBitmapCache.memory.put(bitmapKey, bitmap)
     Log.d(
         "PdfTiming",
         "page=$pageIndex width=$renderWidth source=${if (fromDisk != null) "disk" else "render"} ms=${SystemClock.elapsedRealtime() - started}",
     )
     return bitmap
+}
+
+private suspend fun isCurrentAsset(repo: NotePadRepository, asset: com.hashim.notepad.data.Asset): Boolean {
+    val current = repo.asset(asset.id) ?: return false
+    return current.sha256 == asset.sha256 && current.localPath == asset.localPath
 }
 
 /** Writes rendered previews to the disk cache off the critical path, one writer per file. */
@@ -204,8 +229,8 @@ private object PreviewDiskWriter {
 }
 
 /** Any already-decoded rendition of this page (e.g. the low-res prefetch) to show while the sharp one loads. */
-private fun nearestCachedPdfBitmap(assetId: String, pageIndex: Int): Bitmap? {
-    return PdfRenderBitmapCache.memory.getBest(assetId, pageIndex, 1)
+private fun nearestCachedPdfBitmap(assetId: String, pageIndex: Int, sourceRevision: String): Bitmap? {
+    return PdfRenderBitmapCache.memory.getBest(assetId, pageIndex, 1, sourceRevision, PDFIUM_RENDER_REVISION)
 }
 
 internal fun pdfPreviewRenderWidth(targetWidthPx: Int, cropScale: Float, renderScale: Float): Int =
@@ -225,7 +250,18 @@ internal suspend fun precomposeReadPage(
     val renderWidth = width.coerceIn(420, MAX_PDF_PREVIEW_WIDTH_PX)
     val paperArgb = paperColor.toArgbInt()
     val marks = repo.pdfMarks(page.notebookId).first().filter { it.pageId == page.id && !it.deleted }
-    val key = "${page.id}:${page.updatedAt}:$renderWidth:$paperArgb:0:${marks.hashCode()}"
+    val pdfAsset = if (page.kind == PageKind.PDF && page.assetId != null) repo.asset(page.assetId) else null
+    if (page.kind == PageKind.PDF && page.assetId != null && pdfAsset == null) return@withContext
+    val key = PdfCompositeKey(
+        pageId = page.id,
+        pageUpdatedAt = page.updatedAt,
+        widthPx = renderWidth,
+        paperArgb = paperArgb,
+        lineArgb = 0,
+        marksHash = marks.hashCode(),
+        sourceRevision = pdfAsset?.sha256.orEmpty(),
+        nativeRevision = if (pdfAsset != null) PDFIUM_RENDER_REVISION else 0,
+    )
     if (PreviewCache.composites.get(key) != null) return@withContext
 
     val pageImages = repo.pageImages(page.id).first()
@@ -248,7 +284,13 @@ internal suspend fun precomposeReadPage(
         val pageIndex = page.pdfPageIndex ?: 0
         // A low-resolution fallback must not be baked into a composite carrying a sharp-width key.
         // Otherwise a later sharp PDF render keeps reusing that blurry composite indefinitely.
-        PdfRenderBitmapCache.memory.getBestAtLeast(page.assetId, pageIndex, renderWidth) ?: try {
+        PdfRenderBitmapCache.memory.getBestAtLeast(
+            page.assetId,
+            pageIndex,
+            renderWidth,
+            pdfAsset?.sha256.orEmpty(),
+            PDFIUM_RENDER_REVISION,
+        ) ?: try {
             loadPdfPageBitmap(context, repo, page.assetId, pageIndex, renderWidth, priority)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -300,15 +342,38 @@ fun PagePreview(
     val context = LocalContext.current
     var targetWidthPx by remember { mutableIntStateOf(0) }
     val renderWidth = pdfPreviewRenderWidth(targetWidthPx, cropScale, renderScale)
-    val bitmapKey = page?.takeIf { it.kind == PageKind.PDF && it.assetId != null }?.let {
-        "${it.assetId}:${it.pdfPageIndex ?: 0}:$renderWidth"
+    val pdfAssetId = page?.takeIf { it.kind == PageKind.PDF }?.assetId
+    var pdfAsset by remember(pdfAssetId) { mutableStateOf<com.hashim.notepad.data.Asset?>(null) }
+    LaunchedEffect(pdfAssetId) {
+        pdfAsset = pdfAssetId?.let { id -> repo.asset(id) }
     }
-    var bitmap by remember(page?.id, page?.assetId, page?.pdfPageIndex) {
+    val bitmapKey = page?.takeIf { it.kind == PageKind.PDF && it.assetId != null }?.let { p ->
+        pdfAsset?.let { asset ->
+            PdfBitmapKey(
+                assetId = p.assetId!!,
+                pageIndex = p.pdfPageIndex ?: 0,
+                widthPx = renderWidth,
+                sourceRevision = asset.sha256,
+                nativeRevision = PDFIUM_RENDER_REVISION,
+            )
+        }
+    }
+    var bitmap by remember(page?.id, page?.assetId, page?.pdfPageIndex, pdfAsset?.sha256, renderWidth) {
         mutableStateOf<Bitmap?>(
-            page?.takeIf { it.kind == PageKind.PDF && it.assetId != null }?.let {
-                PdfRenderBitmapCache.memory.getBest(it.assetId!!, it.pdfPageIndex ?: 0, renderWidth)
+            page?.takeIf { it.kind == PageKind.PDF && it.assetId != null }?.let { p ->
+                pdfAsset?.let { asset ->
+                    PdfRenderBitmapCache.memory.getBest(
+                        p.assetId!!,
+                        p.pdfPageIndex ?: 0,
+                        renderWidth,
+                        asset.sha256,
+                        PDFIUM_RENDER_REVISION,
+                    )
+                }
             }
-                ?: page?.takeIf { it.kind == PageKind.PDF && it.assetId != null }?.let { nearestCachedPdfBitmap(it.assetId!!, it.pdfPageIndex ?: 0) },
+                ?: page?.takeIf { it.kind == PageKind.PDF && it.assetId != null }?.let { p ->
+                    pdfAsset?.let { nearestCachedPdfBitmap(p.assetId!!, p.pdfPageIndex ?: 0, it.sha256) }
+                },
         )
     }
     val cropStartFraction = remember(bitmap, cropScale, cropToContent) {
@@ -328,24 +393,42 @@ fun PagePreview(
     val contentBounds = remember(page?.id, page?.updatedAt, bitmap, strokes, pageImages, cropToContent) {
         if (cropToContent && page != null) pageContentBounds(page, bitmap, strokes, pageImages) else null
     }
-    val compositeKey = page?.let {
-        "${it.id}:${it.updatedAt}:$renderWidth:${paperColor.toArgbInt()}:${lineColor?.toArgbInt() ?: 0}:${marks.hashCode()}"
+    val compositeKey = page?.takeIf {
+        it.kind != PageKind.PDF || it.assetId == null || pdfAsset != null
+    }?.let { p ->
+        PdfCompositeKey(
+            pageId = p.id,
+            pageUpdatedAt = p.updatedAt,
+            widthPx = renderWidth,
+            paperArgb = paperColor.toArgbInt(),
+            lineArgb = lineColor?.toArgbInt() ?: 0,
+            marksHash = marks.hashCode(),
+            sourceRevision = pdfAsset?.sha256.orEmpty(),
+            nativeRevision = if (pdfAsset != null) PDFIUM_RENDER_REVISION else 0,
+        )
     }
     val bookmarkColor = MaterialTheme.colorScheme.primary.toArgbInt()
     var compositeBitmap by remember(compositeKey) {
         mutableStateOf(compositeKey?.let { PreviewCache.composites.get(it) })
     }
-    var previewInputsLoaded by remember(page?.id, page?.updatedAt, renderWidth) { mutableStateOf(false) }
+    var previewInputsLoaded by remember(page?.id, page?.updatedAt, renderWidth, pdfAsset?.sha256) { mutableStateOf(false) }
 
     LaunchedEffect(bitmapKey) {
         val p = page?.takeIf { it.kind == PageKind.PDF && it.assetId != null } ?: return@LaunchedEffect
-        PdfRenderBitmapCache.memory.getBest(p.assetId!!, p.pdfPageIndex ?: 0, renderWidth)
+        val asset = pdfAsset ?: return@LaunchedEffect
+        PdfRenderBitmapCache.memory.getBest(
+            p.assetId!!,
+            p.pdfPageIndex ?: 0,
+            renderWidth,
+            asset.sha256,
+            PDFIUM_RENDER_REVISION,
+        )
             ?.takeIf { shouldReplacePdfBitmap(bitmap, it) }
             ?.let { bitmap = it }
     }
 
     val safeMode = com.hashim.notepad.CrashLoopGuard.status.collectAsState().value.safeMode
-    LaunchedEffect(page?.id, page?.updatedAt, renderEnabled, renderWidth, targetWidthPx, safeMode) {
+    LaunchedEffect(page?.id, page?.updatedAt, renderEnabled, renderWidth, targetWidthPx, safeMode, pdfAsset?.sha256, pdfAsset?.localPath) {
         if (targetWidthPx == 0) return@LaunchedEffect
         val p = page ?: return@LaunchedEffect
         val key = "${p.id}:${p.updatedAt}"
@@ -373,12 +456,12 @@ fun PagePreview(
         // Safe mode (after repeated crashes) skips PDF rasterisation in thumbnails; opening the page still renders it.
         if (p.kind == PageKind.PDF && p.assetId != null && bitmapKey != null && com.hashim.notepad.CrashLoopGuard.pdfPreviewsAllowed) {
             val cachedBitmap = PdfRenderBitmapCache.memory.getExact(
-                PdfBitmapKey(p.assetId!!, p.pdfPageIndex ?: 0, renderWidth),
+                bitmapKey ?: return@LaunchedEffect,
             )
             if (cachedBitmap != null) {
                 if (shouldReplacePdfBitmap(bitmap, cachedBitmap)) bitmap = cachedBitmap
             } else {
-                if (bitmap == null) bitmap = nearestCachedPdfBitmap(p.assetId, p.pdfPageIndex ?: 0)
+                if (bitmap == null) bitmap = nearestCachedPdfBitmap(p.assetId, p.pdfPageIndex ?: 0, pdfAsset?.sha256.orEmpty())
                 val bmp = try {
                     loadPdfPageBitmap(context, repo, p.assetId, p.pdfPageIndex ?: 0, renderWidth)
                 } catch (cancelled: CancellationException) {
@@ -714,8 +797,15 @@ private fun fitCropToAspect(bounds: PreviewBounds, pageWidth: Float, pageHeight:
     return PreviewBounds(left, top, left + width, top + height)
 }
 
-private fun previewFile(context: android.content.Context, assetId: String, pageIndex: Int, width: Int): File {
-    val key = "$assetId:$pageIndex:$width"
+internal fun previewFile(
+    context: android.content.Context,
+    assetId: String,
+    pageIndex: Int,
+    width: Int,
+    sourceRevision: String,
+    nativeRevision: Int,
+): File {
+    val key = "native-$nativeRevision:$assetId:$pageIndex:$width:$sourceRevision"
     val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
         .joinToString("") { "%02x".format(it) }
     return File(context.cacheDir, "page-previews/$digest.webp")

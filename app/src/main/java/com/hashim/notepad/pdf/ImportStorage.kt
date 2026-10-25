@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
@@ -295,7 +296,10 @@ internal class StagedAsset(
     }
 }
 
-internal class ImportStorage(private val context: Context) {
+internal class ImportStorage(
+    private val context: Context,
+    private val inputFactory: (Uri) -> InputStream? = { uri -> context.contentResolver.openInputStream(uri) },
+) {
     suspend fun copy(
         uri: Uri,
         kind: String,
@@ -315,7 +319,7 @@ internal class ImportStorage(private val context: Context) {
         val ownership = ImportOwnership.acquire(context, id, listOf(temp, target))
         var copied = 0L
         try {
-            val input = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Cannot read $uri")
+            val input = inputFactory(uri) ?: throw IllegalStateException("Cannot read $uri")
             input.use { source ->
                 FileOutputStream(temp).use { sink ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)

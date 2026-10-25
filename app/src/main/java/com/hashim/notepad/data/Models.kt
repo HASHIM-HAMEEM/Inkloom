@@ -146,6 +146,18 @@ data class Asset(
 
 data class SearchHit(val pageId: String, val notebookId: String, val notebookTitle: String, val pageIndex: Int, val snippet: String, val source: String)
 
+/** The complete search scan may find more matches than the UI displays. */
+data class SearchResults(
+    val hits: List<SearchHit>,
+    val totalMatches: Int,
+) {
+    val truncated: Boolean get() = totalMatches > MAX_DISPLAY_RESULTS
+
+    companion object {
+        const val MAX_DISPLAY_RESULTS = 100
+    }
+}
+
 data class TextBlock(
     val id: String,
     val pageId: String,

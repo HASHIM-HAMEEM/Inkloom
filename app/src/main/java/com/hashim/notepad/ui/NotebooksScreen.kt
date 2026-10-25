@@ -206,28 +206,55 @@ fun NotebooksScreen(
     var newTagName by remember { mutableStateOf("") }
     var importProgress by remember { mutableStateOf<ImportProgress?>(null) }
     var importJob by remember { mutableStateOf<Job?>(null) }
-    var showSaveShared by remember(libraryModals) { libraryModals.flag(LibraryModal.IMPORT_DETAILS) }
+    val savedImportDetails = rememberSaveable { mutableStateOf(false) }
+    val importDetailsState = remember(libraryModals) {
+        libraryModals.flag(LibraryModal.IMPORT_DETAILS).also { it.value = savedImportDetails.value }
+    }
+    var showSaveShared by importDetailsState
     var handledSharedIntentId by rememberSaveable { mutableStateOf("") }
-    var sharedTitle by remember { mutableStateOf("") }
-    var sharedFolderId by remember { mutableStateOf<String?>(null) }
-    var pendingImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var pendingImportMimeType by remember { mutableStateOf<String?>(null) }
-    var passwordUri by remember(libraryModals) { libraryModals.value<Uri>(LibraryModal.PDF_PASSWORD) }
+    var sharedTitle by rememberSaveable { mutableStateOf("") }
+    var sharedFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingImportUris by rememberSaveable(stateSaver = pendingImportUriSaver) { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingImportMimeType by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingImportRequestId by rememberSaveable { mutableStateOf("") }
+    val savedPasswordUri = rememberSaveable { mutableStateOf<Uri?>(null) }
+    val passwordUriState = remember(libraryModals) {
+        libraryModals.value<Uri>(LibraryModal.PDF_PASSWORD).also { it.value = savedPasswordUri.value }
+    }
+    var passwordUri by passwordUriState
+    // Never put the entered password into SavedState, logs, or ordinary preferences.
     var passwordEntry by remember { mutableStateOf("") }
-    var passwordFolderId by remember { mutableStateOf<String?>(null) }
-    var passwordTitle by remember { mutableStateOf<String?>(null) }
-    var passwordFolderPending by remember { mutableStateOf(false) }
+    var passwordFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var passwordTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var passwordFolderPending by rememberSaveable { mutableStateOf(false) }
+    var passwordRequestId by rememberSaveable { mutableStateOf("") }
+    SideEffect {
+        savedImportDetails.value = importDetailsState.value
+        savedPasswordUri.value = passwordUriState.value
+    }
+    LaunchedEffect(pendingImportUris, importing, passwordUri) {
+        if (pendingImportUris.isNotEmpty() && !importing && passwordUri == null) showSaveShared = true
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val pageImageImporter = remember(context) { PageImageImporter(context) }
     val fileImporter = remember(context, repo) { FileImporter(context, repo) }
     fun requestImportDetails(uris: List<Uri>, title: String? = null, mimeType: String? = null) {
         if (uris.isEmpty()) return
+        pendingImportRequestId = java.util.UUID.randomUUID().toString()
         pendingImportUris = uris
         pendingImportMimeType = mimeType
-        val filename = runCatching { ImportStorage(context).displayName(uris.first()) }.getOrDefault("Imported file")
-        sharedTitle = title ?: filename.substringBeforeLast('.', filename)
+        sharedTitle = title ?: "Imported file"
         sharedFolderId = selectedFolderId.takeUnless { it == ALL_FOLDERS }
         showSaveShared = true
+        val requestId = pendingImportRequestId
+        if (title == null) scope.launch {
+            val filename = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { ImportStorage(context).displayName(uris.first()) }.getOrDefault("Imported file")
+            }
+            if (pendingImportRequestId == requestId && sharedTitle == "Imported file") {
+                sharedTitle = filename.substringBeforeLast('.', filename)
+            }
+        }
     }
     fun openStoredFile(notebook: Notebook) {
         scope.launch {
@@ -624,14 +651,20 @@ fun NotebooksScreen(
     }
 
     if (passwordUri != null) AppAlertDialog(
-        onDismissRequest = { passwordUri = null; passwordFolderId = null; passwordTitle = null; passwordFolderPending = false },
+        onDismissRequest = {
+            importJob?.cancel()
+            if (pendingImportRequestId == passwordRequestId) pendingImportUris = emptyList()
+            passwordUri = null; passwordEntry = ""; passwordFolderId = null; passwordTitle = null; passwordFolderPending = false
+        },
         title = { Text("Password-protected PDF") },
         text = {
             AppTextField(value = passwordEntry, onValueChange = { passwordEntry = it }, label = "PDF password", singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
         },
         confirmButton = {
-            AppTextButton("Open", enabled = passwordEntry.isNotEmpty(), onClick = {
+            AppTextButton("Open", enabled = passwordEntry.isNotEmpty() && !importing, onClick = {
                 val uri = passwordUri ?: return@AppTextButton
+                val requestId = passwordRequestId
+                val enteredPassword = passwordEntry
                 importJob = scope.launch {
                     onImportingChanged(true)
                     try {
@@ -639,13 +672,22 @@ fun NotebooksScreen(
                             uri,
                             if (passwordFolderPending) passwordFolderId else selectedFolderId.takeUnless { it == ALL_FOLDERS },
                             passwordTitle,
-                            passwordEntry,
+                            enteredPassword,
+                            onCommitted = {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                    if (pendingImportRequestId == requestId) {
+                                        pendingImportUris = remainingImportUris(pendingImportUris, listOf(uri))
+                                    }
+                                    passwordUri = null
+                                    passwordEntry = ""
+                                }
+                            },
                         ) { importProgress = it }
                         passwordUri = null
                         passwordFolderId = null
                         passwordTitle = null
                         passwordFolderPending = false
-                        onContinueAtPosition(id, 0)
+                        if (pendingImportRequestId == requestId && pendingImportUris.isEmpty()) onContinueAtPosition(id, 0)
                     } catch (error: Throwable) {
                         if (error is kotlinx.coroutines.CancellationException) throw error
                         if (error is PdfPasswordIncorrectException) Toast.makeText(context, "Incorrect PDF password", Toast.LENGTH_LONG).show()
@@ -657,10 +699,14 @@ fun NotebooksScreen(
                 }
             })
         },
-        dismissButton = { AppTextButton("Cancel", onClick = { passwordUri = null; passwordFolderId = null; passwordTitle = null; passwordFolderPending = false }) },
+        dismissButton = { AppTextButton("Cancel", onClick = {
+            importJob?.cancel()
+            if (pendingImportRequestId == passwordRequestId) pendingImportUris = emptyList()
+            passwordUri = null; passwordEntry = ""; passwordFolderId = null; passwordTitle = null; passwordFolderPending = false
+        }) },
     )
 
-    val saveItems = pendingImportUris.ifEmpty { sharedItems }
+    val saveItems = pendingImportUris
     if (showSaveShared) AppSheet(
         onDismissRequest = {
             showSaveShared = false
@@ -686,21 +732,20 @@ fun NotebooksScreen(
                 val folder = sharedFolderId
                 val itemsToSave = saveItems
                 val mimeTypeForImport = pendingImportMimeType
+                val requestId = pendingImportRequestId
                 showSaveShared = false
-                pendingImportUris = emptyList()
-                pendingImportMimeType = null
                 importJob = scope.launch {
                     onImportingChanged(true)
                     try {
                         var firstOpenedId: String? = null
                         var firstOpenedIsBundle = false
-                        val imageUris = itemsToSave.filter { uri ->
+                        val imageUris = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { itemsToSave.filter { uri ->
                             val name = ImportStorage(context).displayName(uri)
                             context.contentResolver.getType(uri)?.startsWith("image/") == true ||
                                 (uri in sharedItems && sharedMimeType?.startsWith("image/") == true) ||
                                 (uri in itemsToSave && mimeTypeForImport?.startsWith("image/") == true) ||
                                 name.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp")
-                        }
+                        } }
                         if (imageUris.isNotEmpty()) {
                             val images = mutableListOf<ImportedImageContent>()
                             val importedImages = mutableListOf<com.hashim.notepad.pdf.ImportedPageImage>()
@@ -717,6 +762,7 @@ fun NotebooksScreen(
                                     val notebookId = repo.createImageNotebook(sharedTitle.ifBlank { "Image notes" }, images, folder)
                                     committed = true
                                     importedImages.forEach { it.releaseOwnership() }
+                                    if (pendingImportRequestId == requestId) pendingImportUris = remainingImportUris(pendingImportUris, imageUris)
                                     notebookId
                                 }
                                 if (firstOpenedId == null) firstOpenedId = id
@@ -728,17 +774,25 @@ fun NotebooksScreen(
                         }
                         itemsToSave.filterNot { it in imageUris }.forEachIndexed { index, uri ->
                             if (passwordUri != null) return@forEachIndexed
-                            val name = ImportStorage(context).displayName(uri).ifBlank { "Shared file" }
                             val title = sharedTitle.takeIf { index == 0 && it.isNotBlank() }
-                            val kind = context.contentResolver.openInputStream(uri)!!.use {
-                                BundleFileClassifier.classify(name, it)
+                            val kind = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                val name = ImportStorage(context).displayName(uri).ifBlank { "Shared file" }
+                                context.contentResolver.openInputStream(uri)!!.use { BundleFileClassifier.classify(name, it) }
                             }
                             val id = try {
                                 when (kind) {
                                     ImportFileKind.NOTEPAD_BUNDLE ->
-                                        context.contentResolver.openInputStream(uri)!!.use { bundles.import(it) }
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            context.contentResolver.openInputStream(uri)!!.use { bundles.import(it) }
+                                        }
                                     ImportFileKind.PDF ->
-                                        importer.importAsNotebook(uri, folder, title) { importProgress = it }
+                                        importer.importAsNotebook(uri, folder, title, onCommitted = {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                                if (pendingImportRequestId == requestId) {
+                                                    pendingImportUris = remainingImportUris(pendingImportUris, listOf(uri))
+                                                }
+                                            }
+                                        }) { importProgress = it }
                                     ImportFileKind.ZIP, ImportFileKind.OTHER ->
                                         fileImporter.import(uri, folder, title) { importProgress = it }
                                 }
@@ -748,14 +802,17 @@ fun NotebooksScreen(
                                 passwordFolderId = folder
                                 passwordTitle = title
                                 passwordFolderPending = true
+                                passwordRequestId = requestId
                                 return@forEachIndexed
                             }
+                            if (pendingImportRequestId == requestId) pendingImportUris = remainingImportUris(pendingImportUris, listOf(uri))
                             if (firstOpenedId == null && kind in setOf(ImportFileKind.PDF, ImportFileKind.NOTEPAD_BUNDLE)) {
                                 firstOpenedId = id
                                 firstOpenedIsBundle = kind == ImportFileKind.NOTEPAD_BUNDLE
                             }
                         }
-                        if (passwordUri == null) {
+                        if (passwordUri == null && pendingImportRequestId == requestId && pendingImportUris.isEmpty()) {
+                            pendingImportMimeType = null
                             firstOpenedId?.let { if (firstOpenedIsBundle) onOpen(it) else onContinueAtPosition(it, 0) }
                         }
                     } catch (error: Throwable) {
@@ -767,7 +824,7 @@ fun NotebooksScreen(
                     }
                 }
             },
-            enabled = sharedTitle.isNotBlank(),
+            enabled = sharedTitle.isNotBlank() && saveItems.isNotEmpty() && !importing,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
         )
         Spacer(Modifier.height(16.dp))

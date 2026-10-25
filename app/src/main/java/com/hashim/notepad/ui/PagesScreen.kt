@@ -72,7 +72,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.hashim.notepad.data.Asset
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.Page
 import com.hashim.notepad.data.PageKind
@@ -82,20 +81,17 @@ import com.hashim.notepad.export.BundleCodec
 import com.hashim.notepad.export.PdfExportOptions
 import com.hashim.notepad.export.PdfExporter
 import com.hashim.notepad.ink.StrokeStore
-import com.hashim.notepad.pdf.PdfPageSource
-import com.hashim.notepad.pdf.PdfiumDispatcher
+import com.hashim.notepad.pdf.PdfImporter
+import com.hashim.notepad.pdf.PdfPasswordIncorrectException
+import com.hashim.notepad.pdf.PdfPasswordRequiredException
 import com.hashim.notepad.recognition.BulkIndexCoordinator
 import com.hashim.notepad.recognition.InkRecognizer
 import com.hashim.notepad.recognition.RecognitionCandidatePolicy
 import com.hashim.notepad.ui.icons.AppIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
-import java.io.File
-import java.security.MessageDigest
-import java.util.UUID
 
 private val PAGE_TEMPLATES = listOf(
     PageKind.BLANK to "Blank",
@@ -136,6 +132,7 @@ private fun PageRangeFields(from: String, onFrom: (String) -> Unit, to: String, 
 @Composable
 fun PagesScreen(
     repo: NotePadRepository, notebookId: String, exporter: PdfExporter, recognizer: InkRecognizer, bundles: BundleCodec,
+    importer: PdfImporter,
     onBack: () -> Unit, onOpenPage: (String) -> Unit, showBack: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -168,6 +165,9 @@ fun PagesScreen(
     var managePage by remember { mutableStateOf<Page?>(null) }
     var templateRequest by remember { mutableStateOf<PageTemplateRequest?>(null) }
     var deletePage by remember { mutableStateOf<Page?>(null) }
+    var appendPasswordUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var appendPassword by remember { mutableStateOf("") }
+    var appendPasswordError by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     val reorderState = rememberReorderableLazyGridState(gridState) { from, to ->
         val fromIndex = from.index - 1
@@ -197,32 +197,41 @@ fun PagesScreen(
         showExportOptions = true
     }
 
-    val appendPdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) run("Appending PDF…") {
-            val file = File(File(context.filesDir, "assets").apply { mkdirs() }, "${UUID.randomUUID()}.pdf")
+    fun appendPdf(uri: android.net.Uri, password: String? = null) {
+        run("Appending PDF…") {
             try {
-                context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use(input::copyTo) }
-                    ?: error("Cannot read selected PDF")
-                val sizes = withContext(PdfiumDispatcher.dispatcher) {
-                    PdfPageSource(context, file).use { it.pageSizesPt() }
-                }
-                val hash = MessageDigest.getInstance("SHA-256")
-                file.inputStream().use { input ->
-                    val buffer = ByteArray(32 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        hash.update(buffer, 0, count)
+                val result = importer.appendToNotebook(notebookId, uri, password) { progress ->
+                    scope.launch {
+                        busy = when {
+                            progress.percent < 60 -> "Copying PDF ${progress.percent}%…"
+                            progress.percent < 75 -> "Validating PDF…"
+                            progress.percent < 100 -> "Adding PDF pages…"
+                            else -> "PDF pages added"
+                        }
                     }
                 }
-                val digest = hash.digest().joinToString("") { "%02x".format(it) }
-                val asset = Asset(UUID.randomUUID().toString(), "pdf", file.absolutePath, file.length(), digest, sizes.size, uri.lastPathSegment)
-                repo.addPdfPages(notebookId, asset, sizes)
-            } catch (error: Throwable) {
-                file.delete()
-                throw error
+                appendPasswordUri = null
+                appendPassword = ""
+                appendPasswordError = null
+                val message = if (result.ocrQueued) {
+                    "PDF pages added; indexing queued"
+                } else {
+                    "PDF pages added; indexing unavailable — use Recognise handwriting later"
+                }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            } catch (error: PdfPasswordRequiredException) {
+                appendPasswordUri = uri
+                appendPassword = ""
+                appendPasswordError = "This PDF requires a password."
+            } catch (error: PdfPasswordIncorrectException) {
+                appendPasswordUri = uri
+                appendPasswordError = "Incorrect PDF password. Try again."
             }
         }
+    }
+
+    val appendPdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { appendPdf(it) }
     }
 
     Box(Modifier.fillMaxSize().background(t.bg), contentAlignment = Alignment.TopCenter) {
@@ -319,6 +328,42 @@ fun PagesScreen(
             modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
         )
     }
+
+    if (appendPasswordUri != null) AppAlertDialog(
+        onDismissRequest = {
+            appendPasswordUri = null
+            appendPassword = ""
+            appendPasswordError = null
+        },
+        title = { Text("Password-protected PDF") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Enter the password to append this PDF. Cancel leaves the notebook unchanged.")
+                appendPasswordError?.let { Text(it, color = t.danger) }
+                AppTextField(
+                    value = appendPassword,
+                    onValueChange = { appendPassword = it; appendPasswordError = null },
+                    label = "PDF password",
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+            }
+        },
+        confirmButton = {
+            AppButton("Append", onClick = {
+                val uri = appendPasswordUri ?: return@AppButton
+                appendPasswordError = null
+                appendPdf(uri, appendPassword)
+            }, enabled = appendPassword.isNotEmpty(), size = ButtonSize.Small)
+        },
+        dismissButton = {
+            AppTextButton("Cancel", onClick = {
+                appendPasswordUri = null
+                appendPassword = ""
+                appendPasswordError = null
+            }, color = t.ink2)
+        },
+    )
 
     if (showMore) AppSheet(onDismissRequest = { showMore = false }, title = title, subtitle = pageCountLabel(pages.size)) {
         SheetSection("Search")

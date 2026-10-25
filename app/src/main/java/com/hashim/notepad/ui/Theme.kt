@@ -296,6 +296,28 @@ object Motion {
     fun <T> snappy() = spring<T>(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
     /** Gentle spring for panels and sheets. */
     fun <T> gentle() = spring<T>(dampingRatio = 0.9f, stiffness = Spring.StiffnessLow)
+
+    /** System animation scales are the Android accessibility/reduced-motion contract. */
+    fun reducedMotion(context: Context): Boolean = runCatching {
+        val resolver = context.contentResolver
+        val animator = android.provider.Settings.Global.getFloat(
+            resolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+        val transitions = android.provider.Settings.Global.getFloat(
+            resolver,
+            android.provider.Settings.Global.TRANSITION_ANIMATION_SCALE,
+            1f,
+        )
+        animator == 0f || transitions == 0f
+    }.getOrDefault(false)
+}
+
+@Composable
+fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) { Motion.reducedMotion(context) }
 }
 
 /** Returns true when the active scheme is a dark one (so paper previews can pick contrasting defaults). */

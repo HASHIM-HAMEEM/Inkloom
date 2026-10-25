@@ -1,0 +1,2361 @@
+{
+  "status": "SOURCE_AND_HOST_REPAIRS_PASS; PRODUCTION_RELEASE_GATES_REMAIN",
+  "created_utc": "2026-10-25T23:03:15.952232+00:00",
+  "base_commit": "7975320f2e313d07eb3ca469d4d7ea8dcd92c22b",
+  "branch": "main",
+  "version_code": 49,
+  "version_name": "0.19.0-review2",
+  "scope": "Confirmed FULL-APP-REVIEW.html Q01\u2013Q21 plus its review-wide safety recommendations; not a new neural/image-OCR product",
+  "full_host": {
+    "tests": 739,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 731,
+    "classes": {
+      "com.hashim.notepad.CrashLoopPolicyTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.CrashReporterTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.InboundIntentGateTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioFileRecoveryTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioFocusPolicyTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioHousekeepingSyncTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioHousekeepingTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioRecordingQualityTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioSegmentFilesTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioSegmentNamingTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioSegmentTimingTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioStorageCleanerTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.AudioTimelineTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.Pcm16ChunkingTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.audio.Q06AudioSessionOwnerTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.Android10StrokeWriteTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.LibraryMovePersistenceTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.PageSortKeyPlannerTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.Q06OneActiveRecordingBaselineRedTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.Q13DuplicatePagePersistenceTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ05EditorShareSaveGateTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ09SearchHostTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ11OcrSourceBindingHostTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ14ExtractPageRangeHostTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendHostTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.SaveStateNonblockingTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.SaveStatePersistenceTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.SplitPairCloseRegressionTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.SplitPairSavePolicyTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.SubjectDeletionPersistenceTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.BundleAssetPathTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.BundleCodecRoundTripTest": {
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.BundleCompatibilityTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.BundleFileClassifierTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.ExpiredAudioBackupTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.PdfBoxExportContentTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.PdfExportPlanTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.PdfTextSanitizerTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.ReviewQ04ExportSafetyHostTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.ReviewQ07BundleRestoreOutboxTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.ReviewQ19NativeRasterOverlayTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.EraserBoundsPolicyTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.HighlighterStrokeLifecycleTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.ImageEditGesturePolicyTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.ShapeRecognizerTest": {
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.StrokeStoreBoundsTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.StylusButtonKeyMappingTest": {
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.TextColorPolicyTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ink.ToolBrushSizePolicyTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.OcrAffineTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.OcrGeometryTest": {
+        "tests": 11,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.OcrMixedPageTest": {
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.OcrModelFilesTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.OcrPreprocessTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.OcrReadingOrderTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.OcrResultStampsTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PageImageImporterTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfImportCommitAcknowledgementTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfMarkGeometryTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrManualRepairIntegrationTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrPolicyTest": {
+        "tests": 33,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrStatusTest": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrSyntheticRoutingTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrWorkerContractTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrWorkerPublicationTest": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOutlineTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfPageCoordinatesTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfPageSourceTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfRenderCacheTest": {
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfSelectionCopyPolicyTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfSelectionGeometryTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfSelectionGesturePolicyTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfSelectionLifecycleTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfTextCacheVersionTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfTextRevisionCacheTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfTextSearchTest": {
+        "tests": 14,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfWordSnapTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.RenderingMemoryTrimTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.ReviewQ02ImportOwnershipSeamTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.ReviewQ02ImportStorageOwnershipTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.ReviewQ17PdfAppendTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.recognition.InkRecognitionInteropTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.recognition.RecognitionCandidatePolicyTest": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.recognition.ReviewQ03AutomaticRecognitionCoordinatorTest": {
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.recognition.ReviewQ20BulkIndexCoordinatorTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.recognition.TextBlockGeometryTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.search.LibrarySearchTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.search.TextNormalizerTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.AccountSecuritySeamTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.AudioSyncTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.CryptoAtomicInstallTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.CryptoStreamTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.InkConflictHistoryTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.MissingSchemaClassifierTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.PdfMarkSyncTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.ReviewQ01ParentUpdatePreservesChildrenTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.ReviewQ05SyncExportSourceLifetimeTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncConvergenceContractTest": {
+        "tests": 12,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncCursorTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncDeviceIdTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncEngineRegressionTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncFailurePolicyTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.AccessibilityInteractionTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.AuthErrorsAndOcrTextTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.BookmarkSidebarPolicyTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.CompactSaveStatusLabelTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.EditorPhoneStatusTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.InboundImportRoutingTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.LibraryDragStateTest": {
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.LibraryModalStateTest": {
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.LibraryNativeComposeDropTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.LibraryNativeDragEventTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.LibraryPaperPolicyTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.ModernUiContractTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.NeutralAccentPreferenceTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.NormalizedControlsTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PaperThemePolicyTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfHoldSelectionInputTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfOcrStatusUiTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfReadAnchorCoordinatorTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfReadInitialSearchTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfReadZoomTransformTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfSelectionActionBarTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfSelectionHandleGeometryTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfSelectionHandleRuntimeTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfSelectionMagnifierGeometryTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfSelectionMotionObserverTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfSelectionResponsiveTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PhoneLayoutPolicyTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.ReviewQ08SearchSourcesUiTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.ReviewQ11MultiAssetSidebarTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.SaveStatusIndicatorRuntimeTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.SaveStatusIndicatorTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.ScreenContentKeyTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.SplitViewStateTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.StudyHubHelpersTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.SubjectDeletionPolicyTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.TypedTextEditorTest": {
+        "tests": 13,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.editor.EditorLayoutPolicyTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.AppSettingsPhoneShots": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.AppSettingsTabletShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.BookmarkPhoneInteractionShots": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.BookmarkTabletInteractionShots": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.CircularNewActionTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.DesignSystemShots": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorKeyboardInsetsShots": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorLandscapeShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorLargeTextShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorPaperShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorPhoneShots": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorRtlShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorSmallPhoneShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorTabletShots": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorTinyPhoneShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryMobileTopPhoneRegressionShots": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryMobileTopSmallPhoneRegressionShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryModalRegressionPhoneShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryModalRegressionTabletShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryPhoneDragShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryPhoneRtlShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryPhoneShots": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibrarySmallPhoneShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryTabletDragShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryTabletRtlShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.LibraryTabletShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.ModernAppearancePhoneShots": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.ModernMediumWindowShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.PaperLibraryShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.ReaderPhoneShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 3
+      },
+      "com.hashim.notepad.ui.shots.ReaderRtlShots": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1
+      },
+      "com.hashim.notepad.ui.shots.ReaderTabletShots": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 4
+      },
+      "com.hashim.notepad.ui.shots.RealPhoneShots": {
+        "tests": 12,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.RealSmallPhoneShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.RealTabletShots": {
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.ShellPhoneShots": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.ShellTabletShots": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.SubjectSettingsPhoneShots": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.SubjectSettingsTabletShots": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "failed_tests": []
+  },
+  "post_recovery_focus": {
+    "tests": 89,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 89,
+    "classes": {
+      "com.hashim.notepad.InboundIntentGateTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfImportCommitAcknowledgementTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrManualRepairIntegrationTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.RenderingMemoryTrimTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.ReviewQ17PdfAppendTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.AccountSecuritySeamTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.AudioSyncTest": {
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.CryptoAtomicInstallTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.CryptoStreamTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.InkConflictHistoryTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.MissingSchemaClassifierTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.PdfMarkSyncTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.ReviewQ01ParentUpdatePreservesChildrenTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.ReviewQ05SyncExportSourceLifetimeTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncConvergenceContractTest": {
+        "tests": 12,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncCursorTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncDeviceIdTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncEngineRegressionTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.SyncFailurePolicyTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.InboundImportRoutingTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.shots.EditorSmallPhoneShots": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "failed_tests": []
+  },
+  "focused": {
+    "tests": 30,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 30,
+    "classes": {
+      "com.hashim.notepad.data.Q13DuplicatePagePersistenceTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ11OcrSourceBindingHostTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ14ExtractPageRangeHostTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrManualRepairIntegrationTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrWorkerContractTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrWorkerPublicationTest": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.ReviewQ17PdfAppendTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.ReviewQ11MultiAssetSidebarTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "failed_tests": []
+  },
+  "adjacent": {
+    "tests": 100,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 100,
+    "classes": {
+      "com.hashim.notepad.CrashReporterTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ09SearchHostTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendHostTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.ReviewQ04ExportSafetyHostTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.ReviewQ07BundleRestoreOutboxTest": {
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.export.ReviewQ19NativeRasterOverlayTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfOcrPolicyTest": {
+        "tests": 33,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.PdfRenderCacheTest": {
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.ReviewQ02ImportOwnershipSeamTest": {
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.pdf.ReviewQ02ImportStorageOwnershipTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.recognition.ReviewQ03AutomaticRecognitionCoordinatorTest": {
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.recognition.ReviewQ20BulkIndexCoordinatorTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.ReviewQ01ParentUpdatePreservesChildrenTest": {
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.sync.ReviewQ05SyncExportSourceLifetimeTest": {
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.PdfReadAnchorCoordinatorTest": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "com.hashim.notepad.ui.ReviewQ08SearchSourcesUiTest": {
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "failed_tests": []
+  },
+  "apk_inspection": {
+    "package": "com.hashim.notepad.fullpreview",
+    "version_code": 49,
+    "version_name": "0.19.0-review2",
+    "abis": [
+      "arm64-v8a"
+    ],
+    "size_bytes": 44054369,
+    "sha256": "8aef285752a46fd46c21fbdbd5ae5d130db417271599a792dc2cb94434f8dcfa",
+    "zip_crc_ok": true,
+    "zip_alignment_16kb": true,
+    "signature": "UNSIGNED",
+    "bundled_model_assets_verified": [
+      {
+        "code": "eng",
+        "bytes": 4113088,
+        "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+      },
+      {
+        "code": "ara",
+        "bytes": 1432056,
+        "sha256": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729"
+      },
+      {
+        "code": "urd",
+        "bytes": 7994323,
+        "sha256": "65af3f6e50a3c3df15d7b405aab5d467e53433207745c8f5be5b8ff1a58a67c8"
+      }
+    ],
+    "elf_load_alignment": [
+      {
+        "library": "lib/arm64-v8a/libandroidx.graphics.path.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libdigitalink.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libgraphics-core.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libink.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libjpeg.so",
+        "load_alignment_bytes": [
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libleptonica.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpdfium.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpdfiumandroid.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpngx.so",
+        "load_alignment_bytes": [
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libtesseract.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      }
+    ],
+    "elf_load_alignment_16kb": true,
+    "physical_16kb_device_execution": false,
+    "compatible_update_verified": false,
+    "distributed": false
+  },
+  "native": {
+    "qa_app_sha256": "7673c99132f92c9f6f4035373d1b171ab6a329cd3488b033d8fe13d597e6f6fa",
+    "qa_test_sha256": "4aca016f7bfe943d4f4444df4bf1b7a989fbc31b16a6b64cc956912a80361576",
+    "isolated_package": "com.hashim.notepad.nativeqa",
+    "device": "API29 x86_64 emulator-5560; 360dp phone width",
+    "source_snapshot": "final source-matching native build after Android10 SQL/fixture recovery",
+    "seconds": 363.8,
+    "overall_pass": true,
+    "results": [
+      {
+        "class": "com.hashim.notepad.sync.NativeKeystoreMigrationInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.sync.NativeKeystoreMigrationInstrumentedTest",
+            "test": "nativeKeystoreMigratesReadsAfterReopenAndClassifiesCorruptProtectedBytes",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.pdf.Q12PdfOcrEngineInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.pdf.Q12PdfOcrEngineInstrumentedTest",
+            "test": "sparseArabicPageRoutesThroughProductionRetryAndPreservesSourceCoordinates",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.pdf.ReviewQ17PasswordPdfFixtureInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.pdf.ReviewQ17PasswordPdfFixtureInstrumentedTest",
+            "test": "generatedEncryptedPdfImportsWithExactPasswordAndVaultRoundTrips",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 2,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+            "test": "productionExportMatchesNativeRendererForEveryTemplateColorAndBrushFamily",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+            "test": "selectedUndecodableInkFailsWithoutPublishingOutput",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.export.ReviewQ04FallbackExportInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 2,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.export.ReviewQ04FallbackExportInstrumentedTest",
+            "test": "ReviewQ04_primaryFailureFallbackPreservesRangeAndIncludeOptions",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.export.ReviewQ04FallbackExportInstrumentedTest",
+            "test": "ReviewQ04_primaryFailureWithMissingPdfAssetFailsWithoutPublishing",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.ui.ReviewQ11MultiAssetSearchInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.ui.ReviewQ11MultiAssetSearchInstrumentedTest",
+            "test": "nativeSearchRoutesAppendedPdfAndManualOcrWithoutUsingFirstSource",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+            "test": "protectedViewSurvivesRecreationAndWrongPasswordWithoutDuplicateImport",
+            "code": 0,
+            "passed": true
+          }
+        ],
+        "evidence": "native-api29/view-controller-final/instrumentation.log"
+      },
+      {
+        "class": "com.hashim.notepad.pdf.ReviewQ14ExtractedOcrInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.pdf.ReviewQ14ExtractedOcrInstrumentedTest",
+            "test": "extractedScannedPageKeepsOcrGeometryAndLibrarySearch",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 2,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+            "test": "historicalSchemaUpgradePassesIntegrityAndForeignKeyChecks",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+            "test": "walCheckpointRestoreRetainsRowsAndPassesIntegrityChecks",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 4,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "validPdfImportRenderAnnotationDuplicateDeleteAndExportRoundTrip",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "nativeInkBatchPreservesPressureAndRepositoryRoundTripsIt",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "audioSegmentsPersistAndMapToPlaybackPositionsWithoutRecordingNoteContents",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "nativeInkHistoryRestoreValidatesRealBatchAndPreservesCurrentCheckpoint",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 3,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+            "test": "ReviewQ15_duplicateSegmentIsIdempotentAndDoesNotRequeueOrTouchUpdatedAt",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+            "test": "ReviewQ15_concurrentDistinctSegmentsCommitOnceAndSumDurations",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+            "test": "ReviewQ15_negativeDurationIsZeroAndPositiveOverflowSaturates",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 3,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+            "test": "sdk35_trim_entry_point_evicts_source_revision_keyed_pixels",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+            "test": "pre_cancelled_import_does_not_promote_owned_files",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+            "test": "exif_rotation_is_normalized_with_pixels_preserved",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      }
+    ],
+    "original_batch_results": [
+      {
+        "class": "com.hashim.notepad.sync.NativeKeystoreMigrationInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.sync.NativeKeystoreMigrationInstrumentedTest",
+            "test": "nativeKeystoreMigratesReadsAfterReopenAndClassifiesCorruptProtectedBytes",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.pdf.Q12PdfOcrEngineInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.pdf.Q12PdfOcrEngineInstrumentedTest",
+            "test": "sparseArabicPageRoutesThroughProductionRetryAndPreservesSourceCoordinates",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.pdf.ReviewQ17PasswordPdfFixtureInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.pdf.ReviewQ17PasswordPdfFixtureInstrumentedTest",
+            "test": "generatedEncryptedPdfImportsWithExactPasswordAndVaultRoundTrips",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+        "exit": 0,
+        "passed": false,
+        "tests": 2,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+            "test": "productionExportMatchesNativeRendererForEveryTemplateColorAndBrushFamily",
+            "code": -2,
+            "passed": false
+          },
+          {
+            "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+            "test": "selectedUndecodableInkFailsWithoutPublishingOutput",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.export.ReviewQ04FallbackExportInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 2,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.export.ReviewQ04FallbackExportInstrumentedTest",
+            "test": "ReviewQ04_primaryFailureFallbackPreservesRangeAndIncludeOptions",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.export.ReviewQ04FallbackExportInstrumentedTest",
+            "test": "ReviewQ04_primaryFailureWithMissingPdfAssetFailsWithoutPublishing",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.ui.ReviewQ11MultiAssetSearchInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.ui.ReviewQ11MultiAssetSearchInstrumentedTest",
+            "test": "nativeSearchRoutesAppendedPdfAndManualOcrWithoutUsingFirstSource",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+        "exit": 0,
+        "passed": false,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+            "test": "protectedViewSurvivesRecreationAndWrongPasswordWithoutDuplicateImport",
+            "code": -2,
+            "passed": false
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.pdf.ReviewQ14ExtractedOcrInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 1,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.pdf.ReviewQ14ExtractedOcrInstrumentedTest",
+            "test": "extractedScannedPageKeepsOcrGeometryAndLibrarySearch",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 2,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+            "test": "historicalSchemaUpgradePassesIntegrityAndForeignKeyChecks",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+            "test": "walCheckpointRestoreRetainsRowsAndPassesIntegrityChecks",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 4,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "validPdfImportRenderAnnotationDuplicateDeleteAndExportRoundTrip",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "nativeInkBatchPreservesPressureAndRepositoryRoundTripsIt",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "audioSegmentsPersistAndMapToPlaybackPositionsWithoutRecordingNoteContents",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.validation.NativeRoundTripInstrumentedTest",
+            "test": "nativeInkHistoryRestoreValidatesRealBatchAndPreservesCurrentCheckpoint",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 3,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+            "test": "ReviewQ15_duplicateSegmentIsIdempotentAndDoesNotRequeueOrTouchUpdatedAt",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+            "test": "ReviewQ15_concurrentDistinctSegmentsCommitOnceAndSumDurations",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendInstrumentedTest",
+            "test": "ReviewQ15_negativeDurationIsZeroAndPositiveOverflowSaturates",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      },
+      {
+        "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+        "exit": 0,
+        "passed": true,
+        "tests": 3,
+        "test_results": [
+          {
+            "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+            "test": "sdk35_trim_entry_point_evicts_source_revision_keyed_pixels",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+            "test": "pre_cancelled_import_does_not_promote_owned_files",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.rendering.RenderingAndroidHostInstrumentedTest",
+            "test": "exif_rotation_is_normalized_with_pixels_preserved",
+            "code": 0,
+            "passed": true
+          }
+        ]
+      }
+    ],
+    "targeted_retest": {
+      "qa_app_sha256": "9a22284f79d46ce3a7b0bdc2e1da54186ba4c943a8b8b629b49036e9d2279b62",
+      "qa_test_sha256": "5384f67fa3f39b0a4b95c37b08e6522f268d7f06d6314faf8d02002499742d61",
+      "isolated_package": "com.hashim.notepad.nativeqa",
+      "device": "API29 x86_64 emulator-5560; 360dp phone width",
+      "source_snapshot": "final source-matching native build after Android10 SQL/fixture recovery",
+      "seconds": 311.89,
+      "overall_pass": false,
+      "results": [
+        {
+          "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+          "exit": 0,
+          "passed": true,
+          "tests": 2,
+          "test_results": [
+            {
+              "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+              "test": "productionExportMatchesNativeRendererForEveryTemplateColorAndBrushFamily",
+              "code": 0,
+              "passed": true
+            },
+            {
+              "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+              "test": "selectedUndecodableInkFailsWithoutPublishingOutput",
+              "code": 0,
+              "passed": true
+            }
+          ]
+        },
+        {
+          "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+          "exit": 0,
+          "passed": true,
+          "tests": 1,
+          "test_results": [
+            {
+              "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+              "test": "protectedViewSurvivesRecreationAndWrongPasswordWithoutDuplicateImport",
+              "code": 0,
+              "passed": true
+            }
+          ],
+          "evidence": "native-api29/view-controller-final/instrumentation.log"
+        }
+      ]
+    },
+    "qualification": "All 22 distinct cases passed across the baseline and targeted reruns. This is combined acceptance, not one all-green final-binary full batch: the final export orientation passed the unchanged two-test fidelity class; the final VIEW fixture passed separately after restoring launcher identity and forcing matching lifecycle events before recreation. Failed predecessors are retained.",
+    "view_controller_final": {
+      "passed": true,
+      "log_sha256": "61622154a059c9c0b10053d01ff11747130f3a181828df34f67a9540445466b6",
+      "qa_app_sha256": "9a22284f79d46ce3a7b0bdc2e1da54186ba4c943a8b8b629b49036e9d2279b62",
+      "qa_test_sha256": "039d375531f811489ba78e2e82f4876b0a19813d3971cb5e67572f34bd013d61"
+    }
+  },
+  "isolated_postgresql": {
+    "version": "16.15",
+    "authenticated_superuser": false,
+    "authenticated_bypassrls": false,
+    "assertions_exit": 0,
+    "concurrent_cas": "one_winner_one_conflict",
+    "late_commit_scan": "baseline_20_before_0_after_1_version_22",
+    "rollback_down_reapply_idempotency": "PASS",
+    "source_sha256": "868489a6d8a3b34ce6a472bcc13a0f1c3ce93605fdada9152ddc691b457b0041",
+    "production_deployed": false
+  },
+  "findings": [
+    {
+      "id": "Q01",
+      "requirement": "Synced parent updates delete dependent local content",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.sync.ReviewQ01ParentUpdatePreservesChildrenTest": {
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q02",
+      "requirement": "Startup orphan cleanup can delete files owned by an active import",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.pdf.ReviewQ02ImportOwnershipSeamTest": {
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "com.hashim.notepad.pdf.ReviewQ02ImportStorageOwnershipTest": {
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q03",
+      "requirement": "Autosave cancels delayed automatic handwriting indexing",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.recognition.ReviewQ03AutomaticRecognitionCoordinatorTest": {
+          "tests": 9,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q04",
+      "requirement": "PDF fallback export drops page range and content options",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.export.ReviewQ04ExportSafetyHostTest": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q05",
+      "requirement": "Editor sharing can export before pending edits commit",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.data.ReviewQ05EditorShareSaveGateTest": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "com.hashim.notepad.sync.ReviewQ05SyncExportSourceLifetimeTest": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q06",
+      "requirement": "A second notebook can start recording while a capture is already active",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.audio.Q06AudioSessionOwnerTest": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "com.hashim.notepad.data.Q06OneActiveRecordingBaselineRedTest": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q07",
+      "requirement": "Version 2 bundle restore leaves core content out of the sync outbox",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.export.ReviewQ07BundleRestoreOutboxTest": {
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q08",
+      "requirement": "PDF search filter excludes OCR and locally created PDF annotations",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.ui.ReviewQ08SearchSourcesUiTest": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q09",
+      "requirement": "Search silently ignores recognition beyond its first 2,000 rows",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.data.ReviewQ09SearchHostTest": {
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q10",
+      "requirement": "Manual OCR cannot reliably repair a broken embedded text layer",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {},
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q11",
+      "requirement": "A changed PDF source can retain an old source's OCR result",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.data.ReviewQ11OcrSourceBindingHostTest": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "com.hashim.notepad.ui.ReviewQ11MultiAssetSidebarTest": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q12",
+      "requirement": "Stronger same-count OCR retry is rejected",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {},
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q13",
+      "requirement": "Duplicating a page loses typed text size and color",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.data.Q13DuplicatePagePersistenceTest": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q14",
+      "requirement": "Extracted typed content exists but is missing from search",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.data.ReviewQ14ExtractPageRangeHostTest": {
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q15",
+      "requirement": "Appending the same audio segment twice doubles its duration",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendHostTest": {
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q16",
+      "requirement": "Crash-report privacy wording exceeds what the formatter guarantees",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {},
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q17",
+      "requirement": "Append PDF copies and hashes the file on the UI dispatcher",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.pdf.ReviewQ17PdfAppendTest": {
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q18",
+      "requirement": "Reader initialization scroll repeats when page metadata changes",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {},
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q19",
+      "requirement": "PDF export differs from the editor's templates and brush appearance",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.export.ReviewQ19NativeRasterOverlayTest": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q20",
+      "requirement": "Bulk handwriting indexing reports success even if all models fail",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {
+        "com.hashim.notepad.recognition.ReviewQ20BulkIndexCoordinatorTest": {
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      },
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    },
+    {
+      "id": "Q21",
+      "requirement": "PDF bitmap caches do not identify the source revision",
+      "source_state": "IMPLEMENTED_OR_RETAINED_SAFETY_CONTRACT",
+      "host_state": "PASS",
+      "evidence_classes": {},
+      "qualification": "Host evidence does not substitute for device, real two-account backend, corpus or signing acceptance."
+    }
+  ],
+  "remaining_gates": [
+    "Original-compatible signing material and update certificate continuity: absent; no user-installable release published.",
+    "Migration 0012 activation and authenticated real Supabase/PostgREST/two-device acceptance: not performed.",
+    "Representative English/Arabic/Urdu books/handwriting transcripts, physical low-memory/stylus/4KB/16KB hardware and TalkBack/IME measurements: not supplied/tested."
+  ],
+  "git": {
+    "target": "main",
+    "pushed": false,
+    "only_main_expected": true
+  }
+}

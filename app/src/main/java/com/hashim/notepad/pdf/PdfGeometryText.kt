@@ -44,13 +44,17 @@ data class PdfGeometryTextLayer(
         toleranceX: Float,
         toleranceY: Float,
     ): Int? {
-        val line = lineForPoint(y, toleranceY) ?: return null
-        return line
-            .filter { character ->
-                val box = character.box
-                box.right > box.left && box.bottom > box.top &&
-                    x >= box.left - toleranceX && x <= box.right + toleranceX
-            }
+        // Prefer the character whose positioned box contains the point. OCR layers may assign
+        // separate words to different logical lines even when their vertical bands overlap; a
+        // y-only line choice would then always select the first word and make the later word
+        // unsnappable. Filtering by both axes before ranking keeps the selection deterministic.
+        val candidates = characters.filter { character ->
+            val box = character.box
+            box.right > box.left && box.bottom > box.top &&
+                x >= box.left - toleranceX && x <= box.right + toleranceX &&
+                y >= box.top - toleranceY && y <= box.bottom + toleranceY
+        }
+        return candidates
             .minByOrNull { character ->
                 val box = character.box
                 val dx = (box.left + box.right) * 0.5f - x

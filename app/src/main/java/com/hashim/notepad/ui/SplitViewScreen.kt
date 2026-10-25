@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -34,9 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.material3.Text
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.core.Animatable
@@ -80,13 +83,24 @@ fun SplitViewScreen(
 ) {
     val notebooks by repo.notebooks().collectAsState(initial = emptyList())
     var pair by remember(openedNotebookId) { mutableStateOf<SplitPair?>(null) }
-    LaunchedEffect(openedNotebookId) { pair = repo.splitPair(openedNotebookId) }
+    var pairLoaded by remember(openedNotebookId) { mutableStateOf(false) }
+    LaunchedEffect(openedNotebookId) {
+        pair = repo.splitPair(openedNotebookId)
+        pairLoaded = true
+    }
 
     val savedPair = pair
-    if (savedPair == null) {
+    if (!pairLoaded) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             AppSpinner()
         }
+        return
+    }
+    if (savedPair == null) {
+        SplitRecoveryState(
+            message = stringResource(com.hashim.notepad.R.string.split_view_pair_missing),
+            onClose = { onClose(openedNotebookId, openedPageId) },
+        )
         return
     }
 
@@ -96,9 +110,10 @@ fun SplitViewScreen(
     val leftNotebook = notebooks.firstOrNull { it.id == visualLeftId }
     val rightNotebook = notebooks.firstOrNull { it.id == visualRightId }
     if (leftNotebook == null || rightNotebook == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AppSpinner()
-        }
+        SplitRecoveryState(
+            message = stringResource(com.hashim.notepad.R.string.split_view_partner_missing),
+            onClose = { onClose(openedNotebookId, openedPageId) },
+        )
         return
     }
 
@@ -236,6 +251,20 @@ fun SplitViewScreen(
 }
 
 @Composable
+private fun SplitRecoveryState(message: String, onClose: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(stringResource(com.hashim.notepad.R.string.split_view_unavailable_title), style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+        Text(message, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, color = NotePadTheme.tokens.ink2)
+        Spacer(Modifier.height(16.dp))
+        AppButton(stringResource(com.hashim.notepad.R.string.action_close_split_view), onClick = onClose, kind = ButtonKind.Tonal)
+    }
+}
+
+@Composable
 private fun SplitDivider(
     ratio: Float,
     widthPx: Int,
@@ -318,9 +347,10 @@ private fun SplitDocumentPane(
     }
     val page = pages.firstOrNull { it.id == pageId }
     if (page == null) {
-        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AppSpinner()
-        }
+        SplitRecoveryState(
+            message = stringResource(com.hashim.notepad.R.string.split_view_page_missing),
+            onClose = onClose,
+        )
         return
     }
     val writePdf = page.kind == PageKind.PDF && editingPdfPageId == page.id

@@ -38,18 +38,29 @@ data class SyncStatus(val state: SyncState, val message: String? = null, val las
             state == SyncState.ERROR -> SyncDelivery.FAILED
             pending > 0 -> SyncDelivery.PENDING
             else -> SyncDelivery.UP_TO_DATE
-        }
+	}
 }
+
+data class SyncConflictSummary(
+    val tableName: String,
+    val rowId: String,
+    val remoteVersion: Long,
+    val localFingerprint: String,
+    val originalDevice: String,
+)
 
 /** Process-wide owner of auth, encryption key and scheduling; the UI observes [status]. */
 class SyncManager private constructor(private val context: Context) {
-    val auth = AuthManager(context)
+    private val secrets: ProtectedSecretStore = AndroidKeystoreSecretStore(context)
+    val auth = AuthManager(context, secrets)
     val repo = NotePadRepository.get(context)
     private val prefs = context.getSharedPreferences("notepad.sync", Context.MODE_PRIVATE)
     private val engine = SyncEngine(context, repo, auth) { key() }
     private val mutex = Mutex()
     private val _status = MutableStateFlow(SyncStatus(SyncState.DISABLED))
     val status: StateFlow<SyncStatus> = _status
+    private val _conflicts = MutableStateFlow<List<SyncConflictSummary>>(emptyList())
+    val conflicts: StateFlow<List<SyncConflictSummary>> = _conflicts
     private val _audioCleanupEnabled = MutableStateFlow(prefs.getBoolean(audioCleanupPreferenceKey(), false))
     val audioCleanupEnabled: StateFlow<Boolean> = _audioCleanupEnabled
 
@@ -93,7 +104,14 @@ class SyncManager private constructor(private val context: Context) {
         if (auth.session.value != null) schedulePeriodic()
     }
 
-    fun key(): ByteArray? = prefs.getString("key", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
+    fun key(): ByteArray? {
+        secrets.read(ProtectedSecretNames.CONTENT_KEY)?.let { return it }
+        val legacy = prefs.getString("key", null) ?: return null
+        val decoded = Base64.decode(legacy, Base64.NO_WRAP)
+        secrets.write(ProtectedSecretNames.CONTENT_KEY, decoded)
+        check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
+        return decoded
+    }
     private val installId: String get() = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("device_id", it).apply() }
 
     /**
@@ -112,6 +130,37 @@ class SyncManager private constructor(private val context: Context) {
         }
         val shown = message ?: if (base == SyncState.IDLE && !CrashLoopGuard.autoSyncAllowed) PAUSED_MESSAGE else null
         _status.value = SyncStatus(base, shown, prefs.getLong("last_sync", 0), runCatching { engine.pendingCount() }.getOrDefault(0))
+    }
+
+    suspend fun refreshConflicts() = withContext(Dispatchers.IO) {
+        mutex.withLock { refreshConflictsLocked() }
+    }
+
+    suspend fun keepLocalConflict(conflict: SyncConflictSummary): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val uid = auth.session.value?.userId ?: throw IllegalStateException("Sign in first")
+            val result = engine.keepLocal(conflict.tableName, conflict.rowId, conflict.remoteVersion, conflict.localFingerprint)
+            check(auth.session.value?.userId == uid) { "Account changed while resolving the conflict" }
+            refreshConflictsLocked()
+            result.message ?: "Kept this device's version."
+        }
+    }
+
+    suspend fun useCloudConflict(conflict: SyncConflictSummary): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val uid = auth.session.value?.userId ?: throw IllegalStateException("Sign in first")
+            val result = engine.useCloud(conflict.tableName, conflict.rowId, conflict.remoteVersion, conflict.localFingerprint)
+            check(auth.session.value?.userId == uid) { "Account changed while resolving the conflict" }
+            refreshConflictsLocked()
+            result.message ?: "Used the retained cloud version."
+        }
+    }
+
+    private fun refreshConflictsLocked() {
+        val uid = auth.session.value?.userId
+        _conflicts.value = if (uid == null || key() == null) emptyList() else engine.pendingConflicts(uid).map {
+            SyncConflictSummary(it.tableName, it.rowId, it.remoteVersion, it.localFingerprint, it.originalDevice)
+        }
     }
 
     suspend fun signIn(email: String, password: String) = withContext(Dispatchers.IO) {
@@ -148,8 +197,9 @@ class SyncManager private constructor(private val context: Context) {
         val uid = auth.session.value?.userId
         if (uid != previousUid) {
             // Different account: the old key and watermarks must not leak across accounts.
-            prefs.edit().remove("key").putString("uid", uid).apply()
-            engine.resetWatermarks()
+            secrets.delete(ProtectedSecretNames.CONTENT_KEY)
+            check(prefs.edit().remove("key").putString("uid", uid).commit())
+            engine.resetWatermarks(uid)
             repo.helper.writableDatabase.execSQL("delete from outbox")
             for (t in SyncEngine.TABLES) repo.helper.writableDatabase.execSQL(
                 when (t) {
@@ -160,6 +210,7 @@ class SyncManager private constructor(private val context: Context) {
             )
         }
         _audioCleanupEnabled.value = prefs.getBoolean(audioCleanupPreferenceKey(), false)
+        _conflicts.value = emptyList()
         schedulePeriodic()
         refreshStatus()
         if (key() != null) requestSync(0)
@@ -168,7 +219,8 @@ class SyncManager private constructor(private val context: Context) {
     suspend fun signOut() = withContext(Dispatchers.IO) {
         mutex.withLock {
             auth.signOut()
-            prefs.edit().remove("key").apply()
+            secrets.delete(ProtectedSecretNames.CONTENT_KEY)
+            check(prefs.edit().remove("key").commit())
             WorkManager.getInstance(context).cancelUniqueWork(ONCE)
             WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
             refreshStatus()
@@ -199,7 +251,8 @@ class SyncManager private constructor(private val context: Context) {
             .put("public_key", SyncEngine.hex(ByteArray(0))).put("kdf_salt", SyncEngine.hex(salt)).put("key_check", SyncEngine.hex(Crypto.keyCheck(k)))
             .put("last_seen_at", SyncEngine.iso(System.currentTimeMillis()))
         SupabaseHttp.json("POST", "/rest/v1/device_keys?on_conflict=device_id", token, JSONArray().put(row).toString(), mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")).orThrow()
-        prefs.edit().putString("key", Base64.encodeToString(k, Base64.NO_WRAP)).apply()
+        secrets.write(ProtectedSecretNames.CONTENT_KEY, k)
+        check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
         refreshStatus()
         requestSync(0)
     }
@@ -259,12 +312,16 @@ class SyncManager private constructor(private val context: Context) {
                 prefs.edit().putLong("last_sync", System.currentTimeMillis()).apply()
                 refreshStatus(buildString {
                     append("Pushed $pushed, pulled $pulled")
-                    if (r.rejected > 0) append(" · ${r.rejected} item(s) belong to another account on the server and were skipped")
+                    if (r.retainedConflicts > 0) append(" · ${r.retainedConflicts} item(s) were refused by account ownership rules and remain queued")
                 })
+                refreshConflictsLocked()
                 true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 refreshStatus()
                 throw e
+            } catch (e: AccountTransitionException) {
+                _status.value = SyncStatus(SyncState.ERROR, "Sync paused because the account or encryption key changed. Review the pending changes before reconnecting.", prefs.getLong("last_sync", 0), pendingOrZero())
+                true
             } catch (e: HttpException) {
                 _status.value = _status.value.copy(state = SyncState.ERROR, message = "Sync failed (HTTP ${e.code}). Check your account and server configuration.")
                 !SyncFailurePolicy.shouldRetryHttp(e.code)

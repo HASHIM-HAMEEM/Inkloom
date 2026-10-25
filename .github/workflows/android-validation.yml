@@ -1,0 +1,57 @@
+name: Android validation (not release approval)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'gradlew*'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'tools/**'
+      - '.github/workflows/android-validation.yml'
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-and-compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install pinned compile platform
+        run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
+      - name: Host regression suite and Android test compilation
+        run: ./gradlew --console=plain --max-workers=2 :app:testNativeQaUnitTest :app:compileNativeQaAndroidTestKotlin
+      - name: Optimized unsigned preview inspection
+        run: ./gradlew --console=plain --max-workers=2 -I tools/unsigned-inspection.init.gradle :app:assemblePreview
+      - name: Explicit acceptance limits
+        if: always()
+        run: |
+          echo 'Host tests and compilation are not Android device/runtime validation.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This workflow does not sign, install, distribute, or publish an APK.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Native OCR/PDFium/Ink, microphone, physical stylus/16KB, representative corpus, two-device sync, and original-signer upgrade tests remain separate gates.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain regression evidence only (no APKs or keys)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-host-test-evidence
+          path: |
+            app/build/test-results/testNativeQaUnitTest/
+            app/build/reports/tests/testNativeQaUnitTest/
+          if-no-files-found: warn
+          retention-days: 14

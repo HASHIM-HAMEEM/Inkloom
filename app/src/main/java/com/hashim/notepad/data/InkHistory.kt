@@ -37,6 +37,15 @@ class InkHistoryStore(private val repo: NotePadRepository) {
     suspend fun revisions(pageId: String, limit: Int = 100): List<InkHistoryRevision> =
         revisionsPage(pageId, limit).revisions
 
+    /** Read one immutable recovery row without changing the database. */
+    suspend fun revision(pageId: String, historyId: String): InkHistoryRevision? = withContext(Dispatchers.IO) {
+        repo.helper.readableDatabase.rawQuery(
+            "select id,page_id,layer,revision,stroke_count,data,updated_at,captured_at,source,restored_at " +
+                "from ink_history where id = ? and page_id = ?",
+            arrayOf(historyId, pageId),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.toRevision() else null }
+    }
+
     /** Stable keyset paging remains correct when many journal rows share one millisecond. */
     suspend fun revisionsPage(
         pageId: String,

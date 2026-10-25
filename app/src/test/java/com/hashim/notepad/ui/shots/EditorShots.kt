@@ -59,8 +59,8 @@ class EditorPhoneShots : RealAppShotsBase() {
     }
     @Test fun editor_version_history_entry_is_reachable() {
         rule.app(); rule.tap("Cell Biology"); rule.tapDesc("More editor actions")
-        rule.onNodeWithText("Version history", useUnmergedTree = true).assertIsDisplayed()
-        rule.tap("Version history")
+        rule.onNodeWithText("Recover from history", useUnmergedTree = true).assertIsDisplayed()
+        rule.tap("Recover from history")
         rule.onNodeWithText("Ink recovery", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("No recoverable revisions yet.", useUnmergedTree = true).assertIsDisplayed()
         capture("Editor_ink_recovery")
@@ -89,13 +89,53 @@ class EditorSmallPhoneShots : RealAppShotsBase() {
         rule.onAllNodesWithContentDescription("Laser pointer", useUnmergedTree = true).onFirst().assertIsDisplayed()
         capture("Editor_small_phone_more_tools")
     }
+
+    @Test fun editor_small_phone_360dp_adaptive_wrap_keeps_primary_and_more_reachable() {
+        rule.app(); rule.tap("Cell Biology")
+        rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Eraser", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Lasso", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("More tools", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.tapDesc("More tools")
+        rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Ruler", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Laser pointer", useUnmergedTree = true).onFirst().assertIsDisplayed()
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w320dp-h740dp-normal-long-notround-port-xhdpi-keyshidden-nonav", application = Application::class)
+class EditorTinyPhoneShots : RealAppShotsBase() {
+    @Test fun editor_tiny_phone_320dp_adaptive_wrap_keeps_primary_and_more_reachable() {
+        rule.app(); rule.tap("Cell Biology")
+        rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Eraser", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Lasso", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("More tools", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.tapDesc("More tools")
+        rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Ruler", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Laser pointer", useUnmergedTree = true).onFirst().assertIsDisplayed()
+    }
 }
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "ar-ldrtl-w411dp-h891dp-normal-long-notround-port-420dpi-keyshidden-nonav", application = Application::class)
 class EditorRtlShots : RealAppShotsBase() {
-    @Test fun editor_phone_rtl() { rule.app(); rule.tap("Cell Biology"); capture("Editor_phone_rtl") }
+    @Test fun editor_phone_rtl() {
+        rule.app(); rule.tap("Cell Biology")
+        rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Eraser", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Lasso", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("More tools", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.tapDesc("More tools")
+        rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Ruler", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Laser pointer", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        capture("Editor_phone_rtl")
+    }
 }
 
 @RunWith(AndroidJUnit4::class)
@@ -177,6 +217,10 @@ class EditorLargeTextShots : RealAppShotsBase() {
         rule.app(); rule.tap("Cell Biology")
         rule.onAllNodesWithContentDescription("Fountain", useUnmergedTree = true).onFirst().assertIsDisplayed()
         rule.onAllNodesWithContentDescription("More editor actions", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.tapDesc("More tools")
+        rule.onAllNodesWithContentDescription("Text", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Ruler", useUnmergedTree = true).onFirst().assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("Laser pointer", useUnmergedTree = true).onFirst().assertIsDisplayed()
         capture("Editor_phone_large_text")
     }
 }

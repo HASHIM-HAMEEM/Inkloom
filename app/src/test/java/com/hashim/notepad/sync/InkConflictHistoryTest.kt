@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hashim.notepad.data.InkHistoryStore
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.PageKind
+import com.hashim.notepad.ui.restoreValidatedInkHistory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -28,10 +29,24 @@ import kotlin.random.Random
 class InkConflictHistoryTest {
     private lateinit var context: Context
     private lateinit var repo: NotePadRepository
+    private lateinit var authSecrets: JceProtectedSecretStore
     private val key = Random(71).nextBytes(32)
+    private val fixtureUser = "ink-history-fixture-user"
 
     @Before fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences("notepad.auth", Context.MODE_PRIVATE).edit().clear().commit()
+        authSecrets = JceProtectedSecretStore(
+            context.getSharedPreferences("ink-history-captured-protected-session", Context.MODE_PRIVATE).also { it.edit().clear().commit() },
+            ByteArray(32) { (it + 67).toByte() },
+        )
+        authSecrets.write(
+            ProtectedSecretNames.AUTH_SESSION,
+            JSONObject().put("user_id", fixtureUser).put("email", "ink-history@example.test")
+                .put("access_token", "ink-history-token").put("refresh_token", "ink-history-refresh")
+                .put("expires_at", System.currentTimeMillis() + 3_600_000)
+                .toString().toByteArray(Charsets.UTF_8),
+        )
         NotePadRepository::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         context.deleteDatabase("notepad.db")
         repo = NotePadRepository.get(context)
@@ -54,6 +69,39 @@ class InkConflictHistoryTest {
         assertTrue(afterRestore.any { it.layer == 2 && it.source == "restore-result" && it.data.contentEquals(first) })
     }
 
+    @Test fun rejectedCorruptRecoveryVersionLeavesCurrentCheckpointUntouched() = runBlocking {
+        val page = repo.addPage(repo.createNotebook("recovery-reject", null), PageKind.BLANK)
+        val current = byteArrayOf(9, 8, 7)
+        repo.saveStrokes(page, current, strokeCount = 1)
+        val db = repo.helper.writableDatabase
+        val corruptId = InkHistoryStore.record(
+            db = db,
+            pageId = page,
+            layer = 0,
+            revision = 1,
+            strokeCount = 1,
+            data = byteArrayOf(0x01, 0x02),
+            updatedAt = 1L,
+            source = "corrupt-fixture",
+        )
+        val historyCountBefore = db.rawQuery("select count(*) from ink_history where page_id = ?", arrayOf(page)).use {
+            it.moveToFirst(); it.getInt(0)
+        }
+
+        try {
+            restoreValidatedInkHistory(InkHistoryStore(repo), page, corruptId)
+            throw AssertionError("corrupt recovery data was accepted")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("corrupted"))
+        }
+
+        assertArrayEquals(current, repo.loadStrokes(page))
+        val historyCountAfter = db.rawQuery("select count(*) from ink_history where page_id = ?", arrayOf(page)).use {
+            it.moveToFirst(); it.getInt(0)
+        }
+        assertEquals(historyCountBefore, historyCountAfter)
+    }
+
     @Test fun newerRemoteReplacementJournalsLocalVersionBeforeApply() = runBlocking {
         val page = repo.addPage(repo.createNotebook("concurrent", null), PageKind.BLANK)
         val local = byteArrayOf(4, 5)
@@ -68,7 +116,9 @@ class InkConflictHistoryTest {
             put("data_enc", SyncEngine.hex(Crypto.encrypt(key, remote)))
             put("updated_at", "2099-01-01T00:00:00Z")
         }
-        SyncEngine(context, repo, AuthManager(context)) { key }.applyRemote("stroke_batches", remoteRow, key, "test-token")
+        val sync = SyncEngine(context, repo, AuthManager(context, authSecrets)) { key }
+        acknowledgeAlreadySyncedFixture(sync, repo, fixtureUser, "stroke_batches", page, serverVersion = 0L)
+        sync.applyRemote("stroke_batches", remoteRow, key, "test-token")
         assertArrayEquals(remote, repo.loadStrokes(page, layer = 3))
         assertTrue(InkHistoryStore(repo).revisions(page).any { it.layer == 3 && it.data.contentEquals(local) })
     }

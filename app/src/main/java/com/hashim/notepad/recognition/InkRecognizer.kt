@@ -22,9 +22,13 @@ class InkRecognizer : InkRecognitionGateway {
     override suspend fun ensureModel(language: String): Boolean {
         val model = modelFor(language) ?: return false
         val manager = RemoteModelManager.getInstance()
-        if (manager.isModelDownloaded(model).await()) return true
-        manager.download(model, DownloadConditions.Builder().build()).await()
-        return true
+        return try {
+            if (manager.isModelDownloaded(model).await()) return true
+            manager.download(model, DownloadConditions.Builder().build()).await()
+            manager.isModelDownloaded(model).await()
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override suspend fun isModelDownloaded(language: String): Boolean {
@@ -60,6 +64,12 @@ class InkRecognizer : InkRecognitionGateway {
     private fun modelFor(language: String): DigitalInkRecognitionModel? {
         val id = DigitalInkRecognitionModelIdentifier.fromLanguageTag(language) ?: return null
         return DigitalInkRecognitionModel.builder(id).build()
+    }
+
+    /** Releases native recognizer handles; model files remain managed by ML Kit. */
+    fun close() {
+        recognizers.values.forEach { runCatching { it.close() } }
+        recognizers.clear()
     }
 
     companion object { val LANGUAGES = listOf("ar" to "العربية", "ur" to "اردو", "en" to "English") }

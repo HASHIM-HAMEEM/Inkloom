@@ -31,106 +31,35 @@ import java.util.zip.ZipOutputStream
  */
 class BundleCodec(private val context: Context, private val repo: NotePadRepository) {
     suspend fun export(notebookId: String, out: OutputStream) = withContext(Dispatchers.IO) {
-        val db = repo.helper.readableDatabase
-        require(notebookExists(db, notebookId)) { "Unknown notebook: $notebookId" }
-        val notebookIds = linkedSetOf(notebookId)
-        var expanded: Boolean
-        do {
-            val before = notebookIds.size
-            val args = (notebookIds + notebookIds).toTypedArray()
-            db.rawQuery(
-                "select left_notebook_id, right_notebook_id from split_pairs where deleted = 0 and (left_notebook_id in (${placeholders(notebookIds.size)}) or right_notebook_id in (${placeholders(notebookIds.size)}))",
-                args,
-            ).use { c -> while (c.moveToNext()) { notebookIds += c.getString(0); notebookIds += c.getString(1) } }
-            expanded = notebookIds.size != before
-        } while (expanded)
-        val pageIds = ids(db, "pages", "notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray())
-        val recordingIds = ids(db, "recordings", "notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray())
-        val expiredAudioIds = recordingIds.filter { recordingId ->
-            val row = db.rawQuery("select deleted, active, segments from recordings where id = ?", arrayOf(recordingId)).use { c ->
-                if (!c.moveToFirst() || c.getInt(0) == 0 || c.getInt(1) != 0) null else JSONArray(c.getString(2))
-            } ?: return@filter false
-            var missing = false
-            var retainedBytes = false
-            var onlyKnownExpiry = true
-            for (index in 0 until row.length()) {
-                if (resolveAudio(recordingId, row.getString(index)) == null) {
-                    missing = true
-                    val id = audioAssetId(recordingId, index)
-                    val expired = db.rawQuery("select audio_removed_at from assets where id = ?", arrayOf(id)).use { it.moveToFirst() && !it.isNull(0) }
-                    if (!expired) onlyKnownExpiry = false
-                } else retainedBytes = true
-            }
-            missing && !retainedBytes && onlyKnownExpiry
-        }.toSet()
-        val assetRows = mutableListOf<JSONObject>()
-        val assetById = linkedMapOf<String, JSONObject>()
-        fun addAssets(rows: JSONArray) { for (i in 0 until rows.length()) { val row = rows.getJSONObject(i); assetById[row.getString("id")] = row } }
-        addAssets(rows(db, "select distinct a.* from assets a join pages p on p.asset_id = a.id where p.id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        addAssets(rows(db, "select distinct a.* from assets a join page_images i on i.asset_id = a.id where i.page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        addAssets(rows(db, "select distinct a.* from assets a join notebooks n on n.file_asset_id = a.id where n.id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
-        recordingIds.forEach { recordingId ->
-            if (recordingId in expiredAudioIds) return@forEach
-            val segments = db.rawQuery("select segments from recordings where id = ?", arrayOf(recordingId)).use { if (it.moveToFirst()) JSONArray(it.getString(0)) else JSONArray() }
-            for (index in 0 until segments.length()) {
-                val assetId = audioAssetId(recordingId, index)
-                if (!assetById.containsKey(assetId)) {
-                    val stored = segments.getString(index)
-                    val file = resolveAudio(recordingId, stored) ?: error("Missing audio segment $recordingId/$index")
-                    assetById[assetId] = JSONObject().put("id", assetId).put("kind", "audio").put("local_path", file.absolutePath)
-                        .put("byte_size", file.length()).put("sha256", sha256(file)).put("created_at", file.lastModified())
-                }
-            }
-        }
-        assetRows += assetById.values
-        val tables = JSONObject()
-        tables.put("notebooks", rows(db, "select * from notebooks where id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
-        tables.put("folders", rows(db, "select * from folders where id in (select folder_id from notebooks where id in (${placeholders(notebookIds.size)}))", notebookIds.toTypedArray()))
-        tables.put("tags", rows(db, "select distinct t.* from tags t join notebook_tags nt on nt.tag_id=t.id where nt.notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
-        tables.put("notebook_tags", rows(db, "select * from notebook_tags where notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
-        tables.put("pages", rows(db, "select * from pages where notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
-        tables.put("stroke_batches", rows(db, "select id,page_id,layer,revision,stroke_count,updated_at from stroke_batches where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        val journalPresent = tableExists(db, "ink_history")
-        if (journalPresent) tables.put("ink_history", rows(db, "select id,page_id,layer,revision,stroke_count,updated_at,captured_at,source,restored_at from ink_history where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        tables.put("text_blocks", rows(db, "select * from text_blocks where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        tables.put("page_images", rows(db, "select * from page_images where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        tables.put("recognition", rows(db, "select * from recognition where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        tables.put("ocr_words", rows(db, "select * from ocr_words where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
-        tables.put("pdf_marks", rows(db, "select * from pdf_marks where notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
-        tables.put("split_pairs", rows(db, "select * from split_pairs where deleted = 0 and (left_notebook_id in (${placeholders(notebookIds.size)}) or right_notebook_id in (${placeholders(notebookIds.size)}))", (notebookIds + notebookIds).toTypedArray()))
-        val recordingRows = rows(db, "select * from recordings where id in (${placeholders(recordingIds.size)})", recordingIds.toTypedArray())
-        for (index in 0 until recordingRows.length()) {
-            val row = recordingRows.getJSONObject(index)
-            if (row.getString("id") in expiredAudioIds) row.put("segments", "[]")
-        }
-        tables.put("recordings", recordingRows)
-        tables.put("ink_timestamps", rows(db, "select * from ink_timestamps where recording_id in (${placeholders(recordingIds.size)})", recordingIds.toTypedArray()))
-        tables.put("audio_markers", rows(db, "select * from audio_markers where recording_id in (${placeholders(recordingIds.size)})", recordingIds.toTypedArray()))
-        tables.put("assets", JSONArray().also { a -> assetRows.forEach(a::put) })
-
+        val snapshot = buildExportSnapshot(repo.helper.readableDatabase, notebookId)
+        val tables = snapshot.tables
+        val assetRows = snapshot.assetRows
         val assetFiles = JSONArray()
         val archiveBytes = longArrayOf(0)
+        val strokeRefs = blobRefs(snapshot.strokeRows)
+        val journalRefs = blobRefs(snapshot.journalRows)
         ZipOutputStream(out.buffered()).use { zip ->
             val manifest = JSONObject().put("format", BUNDLE_FORMAT).put("version", 2).put("exportedAt", System.currentTimeMillis())
-                .put("notebook_id", notebookId).put("notebook_ids", JSONArray(notebookIds.toList()))
-                .put("expired_audio_ids", JSONArray(expiredAudioIds.toList()))
-            val assetEntries = mutableMapOf<String, String>()
+                .put("notebook_id", notebookId).put("notebook_ids", JSONArray(snapshot.notebookIds))
+                .put("expired_audio_ids", JSONArray(snapshot.expiredAudioIds.toList()))
+            val assetFilesById = mutableMapOf<String, String>()
             assetRows.forEachIndexed { index, row ->
                 val id = row.getString("id")
-                val source = sourceFile(row, recordingIds, db)
+                val source = snapshot.assetSources[id]
                 require(source != null && source.isFile) { "Missing asset bytes: $id" }
                 val actual = sha256(source)
                 val declared = row.optString("sha256").takeIf { it.isNotBlank() }
                 require(declared == null || declared.equals(actual, ignoreCase = true)) { "Asset checksum mismatch: $id" }
+                // Audio descriptors synthesized from the recording manifest have no DB digest;
+                // bind that derived row to the bytes that are actually emitted.
+                if (declared == null) row.put("sha256", actual).put("byte_size", source.length())
                 val entry = "assets/$index.bin"
-                assetEntries[id] = entry
+                assetFilesById[id] = entry
                 assetFiles.put(JSONObject().put("id", id).put("entry", entry).put("sha256", actual).put("byte_size", source.length()).put("kind", row.optString("kind")))
                 putFile(zip, entry, source, archiveBytes)
             }
-            val strokeRefs = JSONArray()
-            putBlobRows(db, zip, "select id,data from stroke_batches where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray(), "strokes", strokeRefs, archiveBytes)
-            val journalRefs = JSONArray()
-            if (journalPresent) putBlobRows(db, zip, "select id,data from ink_history where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray(), "journals", journalRefs, archiveBytes)
+            snapshot.strokeRows.forEachIndexed { index, row -> putBytes(zip, "strokes/$index.bin", row.bytes, archiveBytes) }
+            snapshot.journalRows.forEachIndexed { index, row -> putBytes(zip, "journals/$index.bin", row.bytes, archiveBytes) }
             manifest.put("assets", assetFiles).put("stroke_refs", strokeRefs).put("journal_refs", journalRefs)
             putBytes(zip, BUNDLE_MANIFEST_ENTRY, manifest.toString().toByteArray(), archiveBytes)
             val root = JSONObject().put("tables", tables).put("asset_files", assetFiles).put("stroke_refs", strokeRefs).put("journal_refs", journalRefs)
@@ -138,6 +67,111 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
             root.put("notebook", tables.getJSONArray("notebooks").optJSONObject(0))
             listOf("pages", "text_blocks", "page_images", "recognition", "pdf_marks", "assets").forEach { key -> root.put(key, tables.getJSONArray(key)) }
             putBytes(zip, "notebook.json", root.toString().toByteArray(), archiveBytes)
+        }
+    }
+
+    private data class BlobExport(val id: String, val bytes: ByteArray, val directory: String)
+
+    private data class ExportSnapshot(
+        val notebookIds: List<String>,
+        val expiredAudioIds: Set<String>,
+        val tables: JSONObject,
+        val assetRows: List<JSONObject>,
+        val assetSources: Map<String, File?>,
+        val strokeRows: List<BlobExport>,
+        val journalRows: List<BlobExport>,
+    )
+
+    /**
+     * Reads the complete relational closure and blob bytes under one short SQLite snapshot. ZIP
+     * output and potentially slow asset hashing happen only after the transaction has ended, so
+     * archive I/O never holds a database write lock. Asset bytes are checked against the captured
+     * row digest while writing; a concurrent replacement fails rather than producing a mixed bundle.
+     */
+    private fun buildExportSnapshot(db: SQLiteDatabase, notebookId: String): ExportSnapshot {
+        db.beginTransactionNonExclusive()
+        try {
+            require(notebookExists(db, notebookId)) { "Unknown notebook: $notebookId" }
+            val notebookIds = linkedSetOf(notebookId)
+            var expanded: Boolean
+            do {
+                val before = notebookIds.size
+                val args = (notebookIds + notebookIds).toTypedArray()
+                db.rawQuery(
+                    "select left_notebook_id, right_notebook_id from split_pairs where deleted = 0 and (left_notebook_id in (${placeholders(notebookIds.size)}) or right_notebook_id in (${placeholders(notebookIds.size)}))",
+                    args,
+                ).use { c -> while (c.moveToNext()) { notebookIds += c.getString(0); notebookIds += c.getString(1) } }
+                expanded = notebookIds.size != before
+            } while (expanded)
+            val pageIds = ids(db, "pages", "notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray())
+            val recordingIds = ids(db, "recordings", "notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray())
+            val expiredAudioIds = recordingIds.filter { recordingId ->
+                val row = db.rawQuery("select deleted, active, segments from recordings where id = ?", arrayOf(recordingId)).use { c ->
+                    if (!c.moveToFirst() || c.getInt(0) == 0 || c.getInt(1) != 0) null else JSONArray(c.getString(2))
+                } ?: return@filter false
+                var missing = false
+                var retainedBytes = false
+                var onlyKnownExpiry = true
+                for (index in 0 until row.length()) {
+                    if (resolveAudio(recordingId, row.getString(index)) == null) {
+                        missing = true
+                        val id = audioAssetId(recordingId, index)
+                        val expired = db.rawQuery("select audio_removed_at from assets where id = ?", arrayOf(id)).use { it.moveToFirst() && !it.isNull(0) }
+                        if (!expired) onlyKnownExpiry = false
+                    } else retainedBytes = true
+                }
+                missing && !retainedBytes && onlyKnownExpiry
+            }.toSet()
+            val assetById = linkedMapOf<String, JSONObject>()
+            fun addAssets(rows: JSONArray) { for (i in 0 until rows.length()) { val row = rows.getJSONObject(i); assetById[row.getString("id")] = row } }
+            addAssets(rows(db, "select distinct a.* from assets a join pages p on p.asset_id = a.id where p.id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            addAssets(rows(db, "select distinct a.* from assets a join page_images i on i.asset_id = a.id where i.page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            addAssets(rows(db, "select distinct a.* from assets a join notebooks n on n.file_asset_id = a.id where n.id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
+            recordingIds.forEach { recordingId ->
+                if (recordingId in expiredAudioIds) return@forEach
+                val segments = db.rawQuery("select segments from recordings where id = ?", arrayOf(recordingId)).use { if (it.moveToFirst()) JSONArray(it.getString(0)) else JSONArray() }
+                for (index in 0 until segments.length()) {
+                    val assetId = audioAssetId(recordingId, index)
+                    if (!assetById.containsKey(assetId)) {
+                        val stored = segments.getString(index)
+                        val file = resolveAudio(recordingId, stored) ?: error("Missing audio segment $recordingId/$index")
+                        assetById[assetId] = JSONObject().put("id", assetId).put("kind", "audio").put("local_path", file.absolutePath)
+                            .put("byte_size", file.length()).put("sha256", "").put("created_at", file.lastModified())
+                    }
+                }
+            }
+            val assetRows = assetById.values.toList()
+            val tables = JSONObject()
+            tables.put("notebooks", rows(db, "select * from notebooks where id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
+            tables.put("folders", rows(db, "select * from folders where id in (select folder_id from notebooks where id in (${placeholders(notebookIds.size)}))", notebookIds.toTypedArray()))
+            tables.put("tags", rows(db, "select distinct t.* from tags t join notebook_tags nt on nt.tag_id=t.id where nt.notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
+            tables.put("notebook_tags", rows(db, "select * from notebook_tags where notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
+            tables.put("pages", rows(db, "select * from pages where notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
+            tables.put("stroke_batches", rows(db, "select id,page_id,layer,revision,stroke_count,updated_at from stroke_batches where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            val journalPresent = tableExists(db, "ink_history")
+            if (journalPresent) tables.put("ink_history", rows(db, "select id,page_id,layer,revision,stroke_count,updated_at,captured_at,source,restored_at from ink_history where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            tables.put("text_blocks", rows(db, "select * from text_blocks where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            tables.put("page_images", rows(db, "select * from page_images where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            tables.put("recognition", rows(db, "select * from recognition where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            tables.put("ocr_words", rows(db, "select * from ocr_words where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray()))
+            tables.put("pdf_marks", rows(db, "select * from pdf_marks where notebook_id in (${placeholders(notebookIds.size)})", notebookIds.toTypedArray()))
+            tables.put("split_pairs", rows(db, "select * from split_pairs where deleted = 0 and (left_notebook_id in (${placeholders(notebookIds.size)}) or right_notebook_id in (${placeholders(notebookIds.size)}))", (notebookIds + notebookIds).toTypedArray()))
+            val recordingRows = rows(db, "select * from recordings where id in (${placeholders(recordingIds.size)})", recordingIds.toTypedArray())
+            for (index in 0 until recordingRows.length()) {
+                val row = recordingRows.getJSONObject(index)
+                if (row.getString("id") in expiredAudioIds) row.put("segments", "[]")
+            }
+            tables.put("recordings", recordingRows)
+            tables.put("ink_timestamps", rows(db, "select * from ink_timestamps where recording_id in (${placeholders(recordingIds.size)})", recordingIds.toTypedArray()))
+            tables.put("audio_markers", rows(db, "select * from audio_markers where recording_id in (${placeholders(recordingIds.size)})", recordingIds.toTypedArray()))
+            tables.put("assets", JSONArray().also { a -> assetRows.forEach(a::put) })
+            val assetSources = assetRows.associate { row -> row.getString("id") to sourceFile(row, recordingIds, db) }
+            val strokeRows = readBlobRows(db, "select id,data,length(data) from stroke_batches where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray(), "strokes")
+            val journalRows = if (journalPresent) readBlobRows(db, "select id,data,length(data) from ink_history where page_id in (${placeholders(pageIds.size)})", pageIds.toTypedArray(), "journals") else emptyList()
+            db.setTransactionSuccessful()
+            return ExportSnapshot(notebookIds.toList(), expiredAudioIds, tables, assetRows, assetSources, strokeRows, journalRows)
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -475,7 +509,28 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
     private fun putBytes(zip: ZipOutputStream, name: String, bytes: ByteArray, total: LongArray) { require(bytes.size <= BundleLimits.MAX_ENTRY_BYTES); total[0] += bytes.size; require(total[0] <= BundleLimits.MAX_TOTAL_BYTES); zip.putNextEntry(ZipEntry(name)); zip.write(bytes); zip.closeEntry() }
     private fun putFile(zip: ZipOutputStream, name: String, file: File, total: LongArray) { require(file.length() <= BundleLimits.MAX_ENTRY_BYTES); zip.putNextEntry(ZipEntry(name)); file.inputStream().use { it.copyTo(zip) }; zip.closeEntry(); total[0] += file.length(); require(total[0] <= BundleLimits.MAX_TOTAL_BYTES) }
     private fun copyBounded(input: InputStream, output: OutputStream, limit: Long, already: Long): Long { val buffer = ByteArray(8192); var copied = 0L; while (true) { val n = input.read(buffer); if (n < 0) break; require(copied + n <= limit && already + copied + n <= BundleLimits.MAX_TOTAL_BYTES) { "Bundle entry exceeds size limit" }; output.write(buffer, 0, n); copied += n }; return copied }
-    private fun putBlobRows(db: SQLiteDatabase, zip: ZipOutputStream, sql: String, args: Array<String>, directory: String, refs: JSONArray, total: LongArray) { var index = 0; db.rawQuery(sql, args).use { c -> while (c.moveToNext()) { val id = c.getString(0); val bytes = c.getBlob(1); require(bytes.size.toLong() <= BundleLimits.MAX_ENTRY_BYTES) { "Blob row is too large" }; val entry = "$directory/${index++}.bin"; refs.put(JSONObject().put("id", id).put("entry", entry).put("byte_size", bytes.size).put("sha256", sha256(bytes))); putBytes(zip, entry, bytes, total) } } }
+    private fun readBlobRows(db: SQLiteDatabase, sql: String, args: Array<String>, directory: String): List<BlobExport> {
+        var total = 0L
+        return db.rawQuery(sql, args).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val declaredLength = c.getLong(2)
+                    require(declaredLength in 0..BundleLimits.MAX_ENTRY_BYTES) { "Blob row is too large" }
+                    val bytes = c.getBlob(1)
+                    require(bytes.size.toLong() == declaredLength) { "Blob length changed during snapshot" }
+                    total += bytes.size
+                    require(total <= BundleLimits.MAX_TOTAL_BYTES) { "Blob snapshot exceeds bundle size limit" }
+                    add(BlobExport(c.getString(0), bytes, directory))
+                }
+            }
+        }
+    }
+    private fun blobRefs(rows: List<BlobExport>) = JSONArray().also { refs ->
+        rows.forEachIndexed { index, row ->
+            refs.put(JSONObject().put("id", row.id).put("entry", "${row.directory}/$index.bin")
+                .put("byte_size", row.bytes.size).put("sha256", sha256(row.bytes)))
+        }
+    }
     private fun readJsonFile(file: File): String { require(file.length() <= BundleLimits.MAX_JSON_BYTES) { "Bundle JSON is too large" }; return file.readBytes().decodeToString() }
     private fun stageFile(stage: File, name: String): File { val safe = name.replace('/', '_').replace('\\', '_'); return File(stage, safe) }
     private fun installNoOverwrite(source: File, destination: File, created: MutableList<File>) {

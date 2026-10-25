@@ -14,6 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.hashim.notepad.audio.AudioSegmentFiles
 import com.hashim.notepad.audio.AudioTimeline
 import com.hashim.notepad.data.Asset
+import com.hashim.notepad.data.InkHistoryStore
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.PageKind
 import com.hashim.notepad.data.PdfMark
@@ -22,6 +23,7 @@ import com.hashim.notepad.export.PdfExporter
 import com.hashim.notepad.ink.StrokeStore
 import com.hashim.notepad.pdf.PdfImporter
 import com.hashim.notepad.pdf.PdfPageSource
+import com.hashim.notepad.ui.restoreValidatedInkHistory
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.first
@@ -147,6 +149,40 @@ class NativeRoundTripInstrumentedTest {
             assertEquals(0.2f, decoded.single().inputs[0].pressure, 0.001f)
             assertEquals(0.8f, decoded.single().inputs[1].pressure, 0.001f)
             assertEquals(40f, decoded.single().inputs[1].x, 0.001f)
+        } finally {
+            repo.helper.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun nativeInkHistoryRestoreValidatesRealBatchAndPreservesCurrentCheckpoint() = runBlocking {
+        val databaseName = "native-ink-history-${UUID.randomUUID()}.db"
+        val repo = NotePadRepository(context, databaseName)
+        try {
+            val notebookId = repo.createNotebook("Native history sample", null)
+            val pageId = repo.addPage(notebookId, PageKind.BLANK)
+            fun stroke(x: Float, y: Float): Stroke {
+                val batch = MutableStrokeInputBatch()
+                batch.add(StrokeInput.create(x, y, 0L, InputToolType.STYLUS, 0.04f, 0.45f, 0f, 0f))
+                batch.add(StrokeInput.create(x + 20f, y + 20f, 16L, InputToolType.STYLUS, 0.04f, 0.75f, 0f, 0f))
+                return Stroke(
+                    Brush.createWithColorIntArgb(StockBrushes.pressurePen(), 0xFF333333.toInt(), 2f, 0.1f),
+                    batch.toImmutable(),
+                )
+            }
+            val first = StrokeStore.encode(listOf(stroke(20f, 20f)))
+            val second = StrokeStore.encode(listOf(stroke(80f, 80f)))
+            repo.saveStrokes(pageId, first, strokeCount = 1)
+            repo.saveStrokes(pageId, second, strokeCount = 1)
+
+            val prior = InkHistoryStore(repo).revisions(pageId).first { it.data.contentEquals(first) }
+            restoreValidatedInkHistory(InkHistoryStore(repo), pageId, prior.id)
+
+            assertTrue(repo.loadStrokes(pageId)!!.contentEquals(first))
+            val history = InkHistoryStore(repo).revisions(pageId, 20)
+            assertTrue(history.any { it.source == "restore-current" && it.data.contentEquals(second) })
+            assertTrue(history.any { it.source == "restore-result" && it.data.contentEquals(first) })
         } finally {
             repo.helper.close()
             context.deleteDatabase(databaseName)

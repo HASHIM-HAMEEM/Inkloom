@@ -111,6 +111,35 @@ internal fun sidebarOpenState(
     PageSidebarOpenState(open = true, tab = requested)
 }
 
+/** The exact source tuple passed to the native search path; injectable only at its IO boundary. */
+internal data class PdfSidebarAssetSearchRequest(
+    val assetId: String,
+    val file: File,
+    val password: String?,
+    val pages: List<Page>,
+    val sourceRevision: String,
+    val loadOcrWords: suspend (String, Int) -> List<com.hashim.notepad.data.OcrWord>,
+    val loadManualRepairAccepted: suspend (String, Int, List<com.hashim.notepad.data.OcrWord>) -> Boolean,
+)
+
+private suspend fun searchSidebarAsset(
+    context: Context,
+    request: PdfSidebarAssetSearchRequest,
+    query: String,
+    onHit: suspend (PdfTextSearchHit) -> Unit,
+) = searchPdfText(
+    context = context,
+    assetId = request.assetId,
+    file = request.file,
+    password = request.password,
+    pages = request.pages,
+    query = query,
+    sourceRevision = request.sourceRevision,
+    loadOcrWords = request.loadOcrWords,
+    loadManualRepairAccepted = request.loadManualRepairAccepted,
+    onHit = onHit,
+)
+
 internal suspend fun searchPageSidebar(
     context: Context,
     repo: NotePadRepository,
@@ -118,24 +147,46 @@ internal suspend fun searchPageSidebar(
     pages: List<Page>,
     marks: List<PdfMark>,
     query: String,
+    searchAsset: suspend (PdfSidebarAssetSearchRequest, String, suspend (PdfTextSearchHit) -> Unit) -> Unit =
+        { request, term, emit -> searchSidebarAsset(context, request, term, emit) },
     onResults: suspend (List<PdfTextSearchHit>) -> Unit = {},
 ): List<PdfTextSearchHit> {
-    val id = assetId ?: return emptyList()
     if (query.isBlank()) return emptyList()
-    val asset = repo.asset(id) ?: return emptyList()
     var results = emptyList<PdfTextSearchHit>()
-    searchPdfText(
-        context = context,
-        assetId = id,
-        file = File(asset.localPath),
-        password = PdfPasswordVault(context).read(asset.id),
-        pages = pages,
-        query = query,
-        loadOcrWords = { pageId -> repo.ocrWords(pageId) },
-        sourceRevision = asset.sha256,
-    ) { hit ->
-        results = results + hit
-        onResults(results)
+    // A notebook can contain pages from its original PDF and one or more appended PDFs. Search
+    // each asset with its own file, password, SHA and page-index subset; using the first asset for
+    // every page would render/search later pages against the wrong source revision.
+    val pagesByAsset = pages.asSequence()
+        .filter { it.kind == PageKind.PDF && !it.assetId.isNullOrBlank() }
+        .groupBy { it.assetId!! }
+    val assetIds = buildList {
+        assetId?.takeIf { it in pagesByAsset }?.let(::add)
+        pagesByAsset.keys.filterNot { it in this }.forEach(::add)
+    }
+    for (id in assetIds) {
+        val asset = repo.asset(id) ?: continue
+        val request = PdfSidebarAssetSearchRequest(
+            assetId = id,
+            file = File(asset.localPath),
+            password = PdfPasswordVault(context).read(asset.id),
+            pages = pagesByAsset.getValue(id),
+            loadOcrWords = { pageId, pageIndex -> repo.ocrWords(pageId, asset.sha256, pageIndex) },
+            sourceRevision = asset.sha256,
+            loadManualRepairAccepted = { pageId, pageIndex, words ->
+                com.hashim.notepad.pdf.FilePdfOcrManualRepairStore(context).isAccepted(
+                    pageId,
+                    com.hashim.notepad.pdf.PdfOcrSourceToken(id, asset.sha256, pageIndex),
+                    words,
+                )
+            },
+        )
+        searchAsset(request, query) { hit ->
+            // The native PDF index is local to an asset, but reader navigation/labels are global.
+            val notebookIndex = pages.indexOfFirst { it.id == hit.pageId }
+            if (notebookIndex < 0) return@searchAsset
+            results = results + hit.copy(pageIndex = notebookIndex)
+            onResults(results)
+        }
     }
     val normalizedQuery = TextNormalizer.normalize(query).text
     if (normalizedQuery.isNotEmpty()) {

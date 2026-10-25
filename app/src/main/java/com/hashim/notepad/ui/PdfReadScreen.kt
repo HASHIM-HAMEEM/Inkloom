@@ -92,7 +92,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
 import android.view.MotionEvent
@@ -227,6 +231,9 @@ fun PdfReadScreen(
     val marks by repo.pdfMarks(notebookId).collectAsState(initial = emptyList())
     val initialIndex = pages.indexOfFirst { it.id == startPageId }.coerceAtLeast(0)
     val listState = rememberLazyListState()
+    val pageIds = remember(pages) { pages.map { it.id } }
+    val latestPageIds = rememberUpdatedState(pageIds)
+    val anchorCoordinator = remember(notebookId) { PdfReadAnchorCoordinator() }
     val scope = rememberCoroutineScope()
     val preferences = remember(context) { context.getSharedPreferences("notepad", Context.MODE_PRIVATE) }
     var fitPage by remember(notebookId) {
@@ -336,7 +343,12 @@ fun PdfReadScreen(
                     minOf(it.offset + it.size, info.viewportEndOffset) - maxOf(it.offset, info.viewportStartOffset)
                 }?.index ?: initialIndex
                 val current = pages.getOrNull(visibleIndex)
-                ocrResultText = current?.let { ocrWordsAsText(repo.ocrWords(it.id)) }.orEmpty()
+                ocrResultText = if (current != null) {
+                    val asset = current.assetId?.let { repo.asset(it) }
+                    if (asset != null) {
+                        ocrWordsAsText(repo.ocrWords(current.id, asset.sha256, current.pdfPageIndex ?: visibleIndex))
+                    } else ""
+                } else ""
                 ocrResultSummary = summary
                 showOcrResult = true
                 summary
@@ -391,12 +403,14 @@ fun PdfReadScreen(
     fun recordSavedMark(mark: com.hashim.notepad.data.PdfMark) {
         scope.launch {
             val recording = repo.activeAudioRecording(notebookId) ?: return@launch
+            val recordingElapsed = (System.currentTimeMillis() - recording.startedAt).coerceAtLeast(0)
+            val pauses = AudioTimeline.pausesFromMarkers(repo.audioMarkers(recording.id))
             repo.addInkTimestamp(
                 recording.id,
                 mark.pageId,
                 "mark",
                 mark.id,
-                (System.currentTimeMillis() - recording.startedAt).coerceAtLeast(0),
+                AudioTimeline.audioPositionAt(recordingElapsed, pauses),
             )
         }
     }
@@ -415,8 +429,20 @@ fun PdfReadScreen(
         latestPages.value.getOrNull(index)?.id == page.id
     fun pageIsCurrent(page: Page, index: Int): Boolean =
         latestCurrentIndex.value == index && pageStillAtIndex(page, index)
-    LaunchedEffect(pages, startPageId) {
-        if (pages.isNotEmpty()) listState.scrollToItem(initialIndex.coerceIn(pages.indices))
+    LaunchedEffect(notebookId, startPageId, pageIds) {
+        anchorCoordinator.setNavigationIntent(notebookId, startPageId)
+        anchorCoordinator.reconcile(pageIds)?.let { scroll ->
+            listState.scrollToItem(scroll.index, scroll.offset)
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+            .distinctUntilChanged()
+            .collect { (index, offset) ->
+                anchorCoordinator.observe(latestPageIds.value, index, offset)
+            }
     }
     LaunchedEffect(currentIndex, pages) {
         if (pages.isEmpty() || currentIndex !in pages.indices) return@LaunchedEffect
@@ -499,6 +525,7 @@ fun PdfReadScreen(
     fun enqueueOcr(pageId: String?) {
         val data = androidx.work.Data.Builder().putString(PdfOcrWorker.KEY_NOTEBOOK_ID, notebookId)
             .putBoolean(PdfOcrWorker.KEY_FORCE_RECOGNITION, true)
+            .putBoolean(PdfOcrWorker.KEY_MANUAL_REPAIR, true)
         pageId?.let { data.putString(PdfOcrWorker.KEY_PAGE_ID, it) }
         val request = androidx.work.OneTimeWorkRequestBuilder<PdfOcrWorker>()
             .setInputData(data.build())
@@ -687,7 +714,7 @@ fun PdfReadScreen(
         LazyColumn(
             state = listState,
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxSize().padding(start = sidebarWidth).clipToBounds().pointerInput(Unit) {
+            modifier = Modifier.testTag("pdf-read-list").fillMaxSize().padding(start = sidebarWidth).clipToBounds().pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
@@ -742,6 +769,18 @@ fun PdfReadScreen(
                     Modifier.width(
                         if (fitPage) minOf(pageWidth, maxHeight * page.displayWidthPt / page.displayHeightPt) else pageWidth,
                     ).aspectRatio(page.displayWidthPt / page.displayHeightPt)
+                        .testTag("pdf-read-page-${page.id}")
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = context.getString(
+                                com.hashim.notepad.R.string.accessibility_pdf_page,
+                                index + 1,
+                                pages.size,
+                            )
+                            onClick(label = "Show or hide reader controls") {
+                                chromeVisible = !chromeVisible
+                                true
+                            }
+                        }
                         .clip(RoundedCornerShape(4.dp))
                         .onGloballyPositioned { pageCoordinates = it }
                         .pointerInput(page.id, page.rotation, marks, notebook?.language, textHighlightingMode) {
@@ -1806,12 +1845,24 @@ private suspend fun loadPdfSelectionAt(
     if (!pageCoordinates.isAttached || pageCoordinates.size.width <= 0 || pageCoordinates.size.height <= 0) return null
     val textPoint = pagePointForText(point, pageCoordinates, page)
     val pdfIndex = page.pdfPageIndex ?: pageIndex
-    val ocrWords = repo.ocrWords(page.id)
+    val ocrWords = repo.ocrWords(page.id, asset.sha256, pdfIndex)
+    val manualRepairAccepted = com.hashim.notepad.pdf.FilePdfOcrManualRepairStore(context).isAccepted(
+        page.id,
+        com.hashim.notepad.pdf.PdfOcrSourceToken(asset.id, asset.sha256, pdfIndex),
+        ocrWords,
+    )
     return withContext(PdfiumDispatcher.dispatcher) {
         PdfSourceCache.withSource(context, File(asset.localPath), PdfPasswordVault(context).read(asset.id), asset.sha256) { source ->
-            val text = loadPdfTextLayer(context, asset.id, pdfIndex, { ocrWords }, page.heightPt, asset.sha256) {
-                source.textGeometry(pdfIndex)
-            }
+            val text = loadPdfTextLayer(
+                context = context,
+                assetId = asset.id,
+                pageIndex = pdfIndex,
+                loadOcrWords = { ocrWords },
+                pageHeightPt = page.heightPt,
+                sourceRevision = asset.sha256,
+                loadEmbeddedText = { source.textGeometry(pdfIndex) },
+                manualRepairAccepted = manualRepairAccepted,
+            )
             val charIndex = PdfWordSnap.nearestCharacterIndex(
                 text,
                 textPoint.x,
@@ -1847,12 +1898,24 @@ private suspend fun loadPdfPageSelection(
     val assetId = page.assetId ?: return null
     val asset = repo.asset(assetId) ?: return null
     val pdfIndex = page.pdfPageIndex ?: pageIndex
-    val ocrWords = repo.ocrWords(page.id)
+    val ocrWords = repo.ocrWords(page.id, asset.sha256, pdfIndex)
+    val manualRepairAccepted = com.hashim.notepad.pdf.FilePdfOcrManualRepairStore(context).isAccepted(
+        page.id,
+        com.hashim.notepad.pdf.PdfOcrSourceToken(asset.id, asset.sha256, pdfIndex),
+        ocrWords,
+    )
     return withContext(PdfiumDispatcher.dispatcher) {
         PdfSourceCache.withSource(context, File(asset.localPath), PdfPasswordVault(context).read(asset.id), asset.sha256) { source ->
-            val text = loadPdfTextLayer(context, asset.id, pdfIndex, { ocrWords }, page.heightPt, asset.sha256) {
-                source.textGeometry(pdfIndex)
-            }
+            val text = loadPdfTextLayer(
+                context = context,
+                assetId = asset.id,
+                pageIndex = pdfIndex,
+                loadOcrWords = { ocrWords },
+                pageHeightPt = page.heightPt,
+                sourceRevision = asset.sha256,
+                loadEmbeddedText = { source.textGeometry(pdfIndex) },
+                manualRepairAccepted = manualRepairAccepted,
+            )
             if (text.text.isEmpty()) return@withSource null
             PdfReadSelection(
                 pageId = page.id,

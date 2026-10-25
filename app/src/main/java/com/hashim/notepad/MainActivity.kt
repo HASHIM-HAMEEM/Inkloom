@@ -5,17 +5,22 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Build
 import android.os.Parcelable
+import android.content.ComponentCallbacks2
 import android.view.KeyEvent
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import com.hashim.notepad.ui.NotePadApp
 import com.hashim.notepad.ui.NotePadTheme
 import com.hashim.notepad.ui.Settings
 import com.hashim.notepad.audio.AudioRecordingService
 import com.hashim.notepad.ink.StylusInputDiagnostics
+import com.hashim.notepad.ink.InkSurfaceView
+import com.hashim.notepad.ui.trimPreviewCaches
 import com.hashim.notepad.pdf.PdfPageSource
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -28,11 +33,16 @@ import java.util.UUID
 
 data class InboundShare(val uris: List<Uri>, val mimeType: String?)
 data class InboundShareEvent(val id: String, val share: InboundShare)
+data class InboundViewEvent(val id: String, val uri: Uri)
+
+internal fun shouldHandleInboundEvent(eventId: String?, handledId: String?): Boolean =
+    !eventId.isNullOrBlank() && eventId != handledId
 
 class MainActivity : ComponentActivity() {
-    private val launchUri = mutableStateOf<Uri?>(null)
+    private val launchUri = mutableStateOf<InboundViewEvent?>(null)
     private val launchShare = mutableStateOf<InboundShareEvent?>(null)
     private var handledShareKey: String? = null
+    private var handledViewKey: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,20 +72,39 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        launchUri.value = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW }
         handledShareKey = savedInstanceState?.getString(SHARE_HANDLED_KEY)
+        handledViewKey = savedInstanceState?.getString(VIEW_HANDLED_KEY)
+        val restoredViewUri = savedInstanceState?.getString(VIEW_URI_KEY)?.let(Uri::parse)
+        val restoredViewId = savedInstanceState?.getString(VIEW_EVENT_KEY)
+        if (restoredViewUri != null && !restoredViewId.isNullOrBlank()) {
+            launchUri.value = InboundViewEvent(restoredViewId, restoredViewUri)
+        }
+        val incomingView = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW }
+        if (incomingView != null) {
+            val key = intent?.getStringExtra(VIEW_EVENT_KEY) ?: restoredViewId ?: UUID.randomUUID().toString()
+            intent?.putExtra(VIEW_EVENT_KEY, key)
+            if (shouldHandleInboundEvent(key, handledViewKey)) {
+                handledViewKey = key
+                launchUri.value = InboundViewEvent(key, incomingView)
+            }
+        }
         val incomingShare = shareFrom(intent)
         if (incomingShare != null) {
             val shareKey = intent?.getStringExtra(SHARE_EVENT_KEY)
-            if (savedInstanceState == null || shareKey != null) {
-                val key = shareKey ?: UUID.randomUUID().toString()
-                intent?.putExtra(SHARE_EVENT_KEY, key)
-                if (key != handledShareKey) {
-                    handledShareKey = key
-                    launchShare.value = InboundShareEvent(key, incomingShare)
-                }
+            val key = shareKey ?: UUID.randomUUID().toString()
+            intent?.putExtra(SHARE_EVENT_KEY, key)
+            if (shouldHandleInboundEvent(key, handledShareKey)) {
+                handledShareKey = key
+                launchShare.value = InboundShareEvent(key, incomingShare)
             }
-            setIntent(Intent())
+        }
+        if (incomingView != null || incomingShare != null) setIntent(Intent())
+        if (launchShare.value == null) {
+            val restoredShareId = savedInstanceState?.getString(SHARE_EVENT_KEY)
+            val restoredUris = savedInstanceState?.getStringArrayList(SHARE_URIS_KEY).orEmpty().map(Uri::parse)
+            if (!restoredShareId.isNullOrBlank() && restoredUris.isNotEmpty()) {
+                launchShare.value = InboundShareEvent(restoredShareId, InboundShare(restoredUris, savedInstanceState?.getString(SHARE_MIME_KEY)))
+            }
         }
         setContent {
             var mode by remember { mutableStateOf(Settings.themeMode(this)) }
@@ -84,15 +113,17 @@ class MainActivity : ComponentActivity() {
                 CrashReportPrompt()
                 val uri by launchUri
                 val share by launchShare
-                val authCallback = uri?.takeIf { it.scheme == "notepad" && it.host == "auth-callback" }
-                val initialPdf = uri?.takeIf { authCallback == null }
+                val authCallback = uri?.uri?.takeIf { it.scheme == "notepad" && it.host == "auth-callback" }
+                val initialPdf = uri?.takeIf { authCallback == null }?.uri
                 NotePadApp(
                     initialPdf,
                     authCallback,
                     themeMode = mode,
                     dynamicColor = dynamic,
                     initialShare = share,
+                    initialPdfEventId = uri?.id,
                     onShareConsumed = { key -> if (launchShare.value?.id == key) launchShare.value = null },
+                    onInboundViewConsumed = { key -> if (launchUri.value?.id == key) launchUri.value = null },
                     onThemeChange = { mode = it; Settings.setThemeMode(this, it) },
                     onDynamicChange = { dynamic = it; Settings.setUseDynamicColor(this, it) })
             }
@@ -114,24 +145,50 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onTrimMemory(level: Int) {
+        // Android reports pressure on the main thread. Evict only decoded/derived render data;
+        // source files, strokes, notes, and the existing cache budgets are never discarded.
+        trimPreviewCaches(level)
+        InkSurfaceView.trimAllImageBitmaps(level)
+        super.onTrimMemory(level)
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        launchUri.value = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW }
+        val incomingView = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW }
+        if (incomingView != null) {
+            val key = intent.getStringExtra(VIEW_EVENT_KEY) ?: UUID.randomUUID().toString()
+            intent.putExtra(VIEW_EVENT_KEY, key)
+            if (shouldHandleInboundEvent(key, handledViewKey)) {
+                handledViewKey = key
+                launchUri.value = InboundViewEvent(key, incomingView)
+            }
+        }
         val incomingShare = shareFrom(intent)
         if (incomingShare != null) {
             val key = intent.getStringExtra(SHARE_EVENT_KEY) ?: UUID.randomUUID().toString()
             intent.putExtra(SHARE_EVENT_KEY, key)
-            if (key != handledShareKey) {
+            if (shouldHandleInboundEvent(key, handledShareKey)) {
                 handledShareKey = key
                 launchShare.value = InboundShareEvent(key, incomingShare)
             }
-            setIntent(Intent())
         }
+        if (incomingView != null || incomingShare != null) setIntent(Intent())
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(SHARE_HANDLED_KEY, handledShareKey)
+        outState.putString(VIEW_HANDLED_KEY, handledViewKey)
+        launchUri.value?.takeUnless { it.uri.scheme == "notepad" && it.uri.host == "auth-callback" }?.let {
+            outState.putString(VIEW_EVENT_KEY, it.id)
+            outState.putString(VIEW_URI_KEY, it.uri.toString())
+        }
+        launchShare.value?.let {
+            outState.putString(SHARE_EVENT_KEY, it.id)
+            outState.putStringArrayList(SHARE_URIS_KEY, ArrayList(it.share.uris.map(Uri::toString)))
+            outState.putString(SHARE_MIME_KEY, it.share.mimeType)
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -172,26 +229,37 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun CrashReportPrompt() {
-        var report by remember { mutableStateOf(CrashReporter.pendingReport(this)) }
+        val promptState = remember { CrashReporter.PendingReportState(CrashReporter.pendingReport(this)) }
+        var report by remember { mutableStateOf(promptState.current()) }
+        val shareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            // A canceled chooser and a returned result are both non-confirmation of delivery. Keep the report.
+            promptState.onChooserResult(result.resultCode)
+            report = promptState.current()
+        }
         val pending = report ?: return
         com.hashim.notepad.ui.AppAlertDialog(
             onDismissRequest = {},
             title = { androidx.compose.material3.Text("NotePad closed unexpectedly") },
             text = {
                 androidx.compose.material3.Text(
-                    "A report was saved on this device. Sharing it helps fix the problem; " +
-                        "it contains the error and device model only, never your notes.",
+                    "A sanitized technical report was saved only on this device. It contains " +
+                        "app, device, and structural crash details; note contents are not included. " +
+                        "Sharing opens the system chooser and nothing is sent automatically. " +
+                        "You can delete the local report at any time.",
                 )
             },
             confirmButton = {
                 com.hashim.notepad.ui.AppTextButton("Share report", onClick = {
-                    startActivity(CrashReporter.shareIntent(pending))
-                    CrashReporter.clear(this)
-                    report = null
+                    // Starting or canceling the chooser is not confirmation that a recipient received it.
+                    // Keep the local report so a canceled chooser can be retried; deletion is explicit below.
+                    promptState.onChooserLaunched()
+                    runCatching { shareLauncher.launch(CrashReporter.shareIntent(pending)) }
+                        .onFailure { Log.w("CrashReporter", "Could not open share chooser", it) }
                 })
             },
             dismissButton = {
-                com.hashim.notepad.ui.AppTextButton("Not now", onClick = {
+                com.hashim.notepad.ui.AppTextButton("Delete report", onClick = {
+                    promptState.delete()
                     CrashReporter.clear(this)
                     report = null
                 })
@@ -202,5 +270,10 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val SHARE_HANDLED_KEY = "inbound_share_handled_key"
         const val SHARE_EVENT_KEY = "com.hashim.notepad.extra.SHARE_EVENT_KEY"
+        const val SHARE_URIS_KEY = "inbound_share_uris"
+        const val SHARE_MIME_KEY = "inbound_share_mime"
+        const val VIEW_HANDLED_KEY = "inbound_view_handled_key"
+        const val VIEW_EVENT_KEY = "com.hashim.notepad.extra.VIEW_EVENT_KEY"
+        const val VIEW_URI_KEY = "inbound_view_uri"
     }
 }

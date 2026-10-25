@@ -5,8 +5,12 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.first
@@ -15,8 +19,15 @@ import kotlinx.coroutines.withContext
 import com.hashim.notepad.search.TextNormalizer
 import com.hashim.notepad.search.LibrarySearch
 import com.hashim.notepad.search.LibrarySearchDocument
+import com.hashim.notepad.pdf.FilePdfOcrManualRepairStore
+import com.hashim.notepad.pdf.PdfOcrManualRepairCopy
+import com.hashim.notepad.pdf.PdfOcrManualRepairPolicy
+import com.hashim.notepad.pdf.PdfOcrManualRepairStore
+import com.hashim.notepad.pdf.PdfOcrSourceToken
 import org.json.JSONArray
 import java.util.UUID
+
+private const val SEARCH_PAGE_SIZE = 256
 
 private data class StoredStrokeBatch(
     val layer: Int,
@@ -31,7 +42,26 @@ private data class StoredTextBlock(
     val width: Float,
     val direction: String,
     val content: String,
+    val fontSizePt: Float,
+    val colorArgb: Int?,
     val rotationDegrees: Float,
+)
+
+private data class StoredOcrWord(
+    val index: Int,
+    val text: String,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val confidence: Float,
+    val sourceSha: String?,
+    val pdfPageIndex: Int?,
+)
+
+private data class ManualRepairCopyPlan(
+    val copy: PdfOcrManualRepairCopy,
+    val sourceWords: List<OcrWord>,
 )
 
 internal fun existingSplitPairForSave(
@@ -43,13 +73,22 @@ internal fun existingSplitPairForSave(
         (it.leftNotebookId == rightNotebookId && it.rightNotebookId == leftNotebookId)
 }
 
-class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
+class NotePadRepository(
+    context: Context,
+    databaseName: String = "notepad.db",
+    private val manualRepairStore: PdfOcrManualRepairStore = FilePdfOcrManualRepairStore(context),
+) {
     internal val helper = NotePadDb(context.applicationContext ?: context, databaseName)
+    /** Process-local identity used by OCR publication locks; separate databases must not share a stripe key. */
+    internal val publicationDatabaseKey: String = databaseName
     internal fun changed() = notifyChanged()
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val saveStates = SaveStateTracker()
 
     private fun notifyChanged() { changes.tryEmit(Unit) }
+
+    /** Emits after any committed local repository change so live searches can refresh. */
+    fun searchChanges(): Flow<Unit> = changes.asSharedFlow()
 
     /** Queues a row for the next sync push. */
     private fun mark(table: String, rowId: String) {
@@ -194,14 +233,15 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                 arrayOf(notebookId),
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getStringOrNull(0) else null }
             val snapshot = PdfExportSnapshot(
-                pages = pages.map { page ->
+                pages = pages.mapIndexed { pageIndex, page ->
+                    val sourceAsset = page.assetId?.let { loadAssetForSnapshot(it, db) }
                     PdfExportPageSnapshot(
                         page = page,
-                        sourceAsset = page.assetId?.let { loadAssetForSnapshot(it, db) },
+                        sourceAsset = sourceAsset,
                         images = loadPageImages(page.id, db),
                         strokeData = loadStrokeDataForSnapshot(page.id, db),
                         textBlocks = loadTextBlocks(page.id, db),
-                        ocrWords = loadOcrWordsForSnapshot(page.id, db),
+                        ocrWords = loadOcrWordsForSnapshot(page, sourceAsset, page.pdfPageIndex ?: pageIndex, db),
                     )
                 },
                 marks = loadPdfMarks(notebookId, db),
@@ -229,17 +269,33 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         arrayOf(pageId),
     ).use { c -> if (c.moveToFirst()) c.getBlob(0) else null }
 
-    private fun loadOcrWordsForSnapshot(pageId: String, database: SQLiteDatabase): List<OcrWord> = database.rawQuery(
-        "select page_id, word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence from ocr_words where page_id = ? order by word_index",
-        arrayOf(pageId),
-    ).use { c ->
-        buildList {
-            while (c.moveToNext()) add(
-                OcrWord(
-                    c.getString(0), c.getInt(1), c.getString(2), c.getFloat(3), c.getFloat(4),
-                    c.getFloat(5), c.getFloat(6), c.getFloat(7),
-                ),
-            )
+    private fun loadOcrWordsForSnapshot(
+        page: Page,
+        sourceAsset: Asset?,
+        pageIndex: Int,
+        database: SQLiteDatabase,
+    ): List<OcrWord> {
+        val (where, args) = when {
+            page.kind == PageKind.PDF && sourceAsset != null ->
+                "page_id = ? and source_sha = ? and pdf_page_index = ?" to arrayOf(page.id, sourceAsset.sha256, pageIndex.toString())
+            page.kind != PageKind.PDF ->
+                // OCR rows on non-PDF pages are retained only for compatibility with old host fixtures.
+                // They have no PDF source authority and are never used by PDF reader/search paths.
+                "page_id = ? and source_sha is null and pdf_page_index is null" to arrayOf(page.id)
+            else -> return emptyList()
+        }
+        return database.rawQuery(
+            "select page_id, word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence from ocr_words where $where order by word_index",
+            args,
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) add(
+                    OcrWord(
+                        c.getString(0), c.getInt(1), c.getString(2), c.getFloat(3), c.getFloat(4),
+                        c.getFloat(5), c.getFloat(6), c.getFloat(7),
+                    ),
+                )
+            }
         }
     }
 
@@ -844,14 +900,17 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
     }
 
     /** Keeps typed text searchable alongside recognised handwriting. */
-    private fun indexTextBlocks(pageId: String) {
-        val db = helper.writableDatabase
-        val text = loadTextBlocks(pageId).joinToString("\n") { it.content }
-        db.delete("recognition", "page_id = ? and source = 'text'", arrayOf(pageId))
-        if (text.isNotBlank()) db.insertOrThrow("recognition", null, ContentValues().apply {
+    private fun indexTextBlocks(
+        pageId: String,
+        database: SQLiteDatabase = helper.writableDatabase,
+        outboxInTransaction: Boolean = false,
+    ) {
+        val text = loadTextBlocks(pageId, database).joinToString("\n") { it.content }
+        database.delete("recognition", "page_id = ? and source = 'text'", arrayOf(pageId))
+        if (text.isNotBlank()) database.insertOrThrow("recognition", null, ContentValues().apply {
             put("id", UUID.randomUUID().toString()); put("page_id", pageId); put("source", "text"); put("text", text); put("updated_at", System.currentTimeMillis())
         })
-        mark("recognition", pageId)
+        if (outboxInTransaction) markInTransaction(database, "recognition", pageId) else mark("recognition", pageId)
     }
 
     suspend fun setNotebookPaper(id: String, hex: String) = withContext(Dispatchers.IO) {
@@ -926,67 +985,64 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         } finally { db.endTransaction() }
     }
 
-    suspend fun ocrWords(pageId: String): List<OcrWord> = withContext(Dispatchers.IO) {
+    /** Reads only OCR accepted for this exact PDF source revision and printed page index. */
+    suspend fun ocrWords(pageId: String, sourceSha: String, pageIndex: Int): List<OcrWord> = withContext(Dispatchers.IO) {
         helper.readableDatabase.rawQuery(
-            "select page_id, word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence from ocr_words where page_id = ? order by word_index",
-            arrayOf(pageId),
+            "select page_id, word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence from ocr_words where page_id = ? and source_sha = ? and pdf_page_index = ? order by word_index",
+            arrayOf(pageId, sourceSha, pageIndex.toString()),
         ).use { cursor ->
             buildList {
-                while (cursor.moveToNext()) {
-                    add(
-                        OcrWord(
-                            cursor.getString(0),
-                            cursor.getInt(1),
-                            cursor.getString(2),
-                            cursor.getFloat(3),
-                            cursor.getFloat(4),
-                            cursor.getFloat(5),
-                            cursor.getFloat(6),
-                            cursor.getFloat(7),
-                        ),
-                    )
-                }
+                while (cursor.moveToNext()) add(
+                    OcrWord(
+                        cursor.getString(0), cursor.getInt(1), cursor.getString(2), cursor.getFloat(3),
+                        cursor.getFloat(4), cursor.getFloat(5), cursor.getFloat(6), cursor.getFloat(7),
+                    ),
+                )
             }
         }
     }
 
+    /**
+     * Compatibility read for existing repository callers. It resolves the page's current PDF
+     * source inside the same database, so it cannot expose OCR from an obsolete same-ID asset.
+     * Non-PDF fixtures may still read only explicitly provenance-unknown rows.
+     */
+    suspend fun ocrWords(pageId: String): List<OcrWord> = withContext(Dispatchers.IO) {
+        val db = helper.readableDatabase
+        val source = currentPdfSource(db, pageId)
+        val (where, args) = if (source != null) {
+            "page_id = ? and source_sha = ? and pdf_page_index = ?" to arrayOf(pageId, source.first, source.second.toString())
+        } else {
+            "page_id = ? and source_sha is null and pdf_page_index is null" to arrayOf(pageId)
+        }
+        db.rawQuery(
+            "select page_id, word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence from ocr_words where $where order by word_index",
+            args,
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(
+                    OcrWord(
+                        cursor.getString(0), cursor.getInt(1), cursor.getString(2), cursor.getFloat(3),
+                        cursor.getFloat(4), cursor.getFloat(5), cursor.getFloat(6), cursor.getFloat(7),
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Compatibility entry point for existing import/instrumentation callers. It resolves the current
+     * page asset inside the same database and writes that exact identity; PDF rows can never be
+     * written as provenance-unknown through this API. Non-PDF compatibility fixtures retain null
+     * provenance because they are outside the PDF OCR authority.
+     */
     suspend fun replaceOcrWords(pageId: String, words: List<OcrWord>, language: String) = withContext(Dispatchers.IO) {
+        validateOcrWords(pageId, words)
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
-            db.delete("ocr_words", "page_id = ?", arrayOf(pageId))
-            words.sortedBy(OcrWord::index).forEachIndexed { index, word ->
-                db.insertOrThrow(
-                    "ocr_words",
-                    null,
-                    ContentValues().apply {
-                        put("page_id", pageId)
-                        put("word_index", index)
-                        put("text", word.text)
-                        put("left_pt", word.left)
-                        put("top_pt", word.top)
-                        put("right_pt", word.right)
-                        put("bottom_pt", word.bottom)
-                        put("confidence", word.confidence)
-                    },
-                )
-            }
-            db.delete("recognition", "page_id = ? and source = 'ocr'", arrayOf(pageId))
-            val recognizedText = words.sortedBy(OcrWord::index).joinToString(" ") { it.text }
-            if (recognizedText.isNotBlank()) {
-                db.insertOrThrow(
-                    "recognition",
-                    null,
-                    ContentValues().apply {
-                        put("id", UUID.randomUUID().toString())
-                        put("page_id", pageId)
-                        put("source", "ocr")
-                        put("language", language)
-                        put("text", recognizedText)
-                        put("updated_at", System.currentTimeMillis())
-                    },
-                )
-            }
+            val source = currentPdfSource(db, pageId)
+            replaceOcrWordsInTransaction(db, pageId, source?.first, source?.second, words, language)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -994,14 +1050,249 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         notifyChanged()
     }
 
+    /**
+     * Worker acceptance boundary. The page's current asset SHA and PDF page index are checked while
+     * the OCR rows and derived recognition row are replaced, so a same-ID sync revision cannot
+     * accept a candidate rendered from an older file. When expectedWords is supplied, a false result
+     * also means another publication changed the current words; every newer row remains untouched.
+     */
+    suspend fun replaceOcrWordsIfSource(
+        pageId: String,
+        sourceSha: String,
+        pageIndex: Int,
+        words: List<OcrWord>,
+        language: String,
+        expectedWords: List<OcrWord>? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        validateOcrWords(pageId, words)
+        expectedWords?.let { validateOcrWords(pageId, it) }
+        val db = helper.writableDatabase
+        var applied = false
+        db.beginTransaction()
+        try {
+            if (currentPdfSource(db, pageId) == (sourceSha to pageIndex) &&
+                (expectedWords == null || ocrWordsMatch(
+                    loadOcrWordsForSource(db, pageId, sourceSha, pageIndex),
+                    expectedWords,
+                ))
+            ) {
+                replaceOcrWordsInTransaction(db, pageId, sourceSha, pageIndex, words, language)
+                applied = true
+                db.setTransactionSuccessful()
+            }
+        } finally {
+            db.endTransaction()
+        }
+        if (applied) notifyChanged()
+        applied
+    }
+
+    private fun currentPdfSource(db: SQLiteDatabase, pageId: String): Pair<String, Int>? =
+        currentPdfSourceToken(db, pageId)?.let { it.sourceSha256 to it.pageIndex }
+
+    private fun currentPdfSourceToken(db: SQLiteDatabase, pageId: String): PdfOcrSourceToken? = db.rawQuery(
+        "select a.id, a.sha256, p.pdf_page_index from pages p join assets a on a.id = p.asset_id where p.id = ? and p.kind = ? and p.pdf_page_index is not null",
+        arrayOf(pageId, PageKind.PDF.db),
+    ).use { c ->
+        if (!c.moveToFirst()) null else PdfOcrSourceToken(c.getString(0), c.getString(1), c.getInt(2))
+    }
+
+    /** File staging is deliberately completed before duplicate/extract begins its SQLite write transaction. */
+    private suspend fun stageManualRepairCopy(sourcePageId: String, destinationPageId: String): ManualRepairCopyPlan? {
+        val db = helper.readableDatabase
+        val source = currentPdfSourceToken(db, sourcePageId) ?: return null
+        val words = loadOcrWordsForSource(db, sourcePageId, source.sourceSha256, source.pageIndex)
+        if (words.isEmpty()) return null
+        val copy = manualRepairStore.stageAcceptedCopy(sourcePageId, destinationPageId, source, words) ?: return null
+        return ManualRepairCopyPlan(copy, words)
+    }
+
+    private suspend fun discardManualRepairCopies(plans: Iterable<ManualRepairCopyPlan>) {
+        withContext(NonCancellable) {
+            plans.forEach {
+                try {
+                    manualRepairStore.discardAcceptedCopy(it.copy)
+                } catch (_: Throwable) {
+                    // Cleanup is best effort and must not hide the original transaction/staging error.
+                }
+            }
+        }
+    }
+
+    /** Publishes all fresh destination authorities before any destination/outbox SQL is attempted. */
+    private suspend fun publishManualRepairCopies(plans: List<ManualRepairCopyPlan>) {
+        try {
+            plans.forEach { plan ->
+                check(manualRepairStore.publishAcceptedCopy(plan.copy, plan.sourceWords)) {
+                    "Manual OCR authority publication was not accepted"
+                }
+            }
+        } catch (error: Throwable) {
+            // Every plan is an owner-tracked cleanup candidate, including the plan whose publish
+            // call returned false or threw after partially writing its marker.
+            discardManualRepairCopies(plans)
+            throw error
+        }
+    }
+
+    private suspend fun finalizeManualRepairCopies(plans: Iterable<ManualRepairCopyPlan>) {
+        withContext(NonCancellable) {
+            plans.forEach { plan ->
+                runCatching { manualRepairStore.finalizeAcceptedCopy(plan.copy) }
+            }
+        }
+    }
+
+    /** Must run on the transaction database: this is the source/word CAS for a staged proof. */
+    private fun verifyManualRepairCopy(db: SQLiteDatabase, sourcePageId: String, plan: ManualRepairCopyPlan) {
+        require(PdfOcrManualRepairPolicy.wordsDigest(plan.sourceWords) == plan.copy.wordsDigest) {
+            "Staged manual OCR word proof is malformed"
+        }
+        require(currentPdfSourceToken(db, sourcePageId) == plan.copy.source) {
+            "PDF source changed while manual OCR authority was being copied"
+        }
+        require(ocrWordsMatch(
+            loadOcrWordsForSource(db, sourcePageId, plan.copy.source.sourceSha256, plan.copy.source.pageIndex),
+            plan.sourceWords,
+        )) { "OCR words changed while manual OCR authority was being copied" }
+    }
+
+    private fun verifyManualRepairDestination(db: SQLiteDatabase, plan: ManualRepairCopyPlan) {
+        val copiedWords = loadOcrWordsForSource(
+            db,
+            plan.copy.destinationPageId,
+            plan.copy.source.sourceSha256,
+            plan.copy.source.pageIndex,
+        )
+        require(PdfOcrManualRepairPolicy.wordsDigest(copiedWords) == plan.copy.wordsDigest &&
+            ocrWordsMatch(copiedWords, plan.sourceWords)) {
+            "Copied OCR words do not match staged manual OCR authority"
+        }
+    }
+
+    private fun loadOcrWordsForSource(
+        db: SQLiteDatabase,
+        pageId: String,
+        sourceSha: String,
+        pageIndex: Int,
+    ): List<OcrWord> = db.rawQuery(
+        "select page_id, word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence from ocr_words where page_id = ? and source_sha = ? and pdf_page_index = ? order by word_index",
+        arrayOf(pageId, sourceSha, pageIndex.toString()),
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(
+                OcrWord(
+                    cursor.getString(0), cursor.getInt(1), cursor.getString(2), cursor.getFloat(3),
+                    cursor.getFloat(4), cursor.getFloat(5), cursor.getFloat(6), cursor.getFloat(7),
+                ),
+            )
+        }
+    }
+
+    /** DB replacement canonicalizes indexes; CAS must compare that canonical sequence, not caller order/indexes. */
+    private fun ocrWordsMatch(actual: List<OcrWord>, expected: List<OcrWord>): Boolean {
+        val actualCanonical = actual.sortedBy(OcrWord::index)
+        val expectedCanonical = expected.sortedBy(OcrWord::index)
+        if (actualCanonical.size != expectedCanonical.size) return false
+        return actualCanonical.zip(expectedCanonical).all { (left, right) ->
+            left.text == right.text &&
+                left.left.toBits() == right.left.toBits() &&
+                left.top.toBits() == right.top.toBits() &&
+                left.right.toBits() == right.right.toBits() &&
+                left.bottom.toBits() == right.bottom.toBits() &&
+                left.confidence.toBits() == right.confidence.toBits()
+        }
+    }
+
+    private fun validateOcrWords(pageId: String, words: List<OcrWord>) {
+        require(words.all { word ->
+            word.pageId == pageId &&
+                word.left.isFinite() && word.top.isFinite() &&
+                word.right.isFinite() && word.bottom.isFinite() &&
+                word.confidence.isFinite()
+        }) { "OCR words must belong to page and contain finite values" }
+    }
+
+    private fun replaceOcrWordsInTransaction(
+        db: SQLiteDatabase,
+        pageId: String,
+        sourceSha: String?,
+        pageIndex: Int?,
+        words: List<OcrWord>,
+        language: String,
+    ) {
+        db.delete("ocr_words", "page_id = ?", arrayOf(pageId))
+        words.sortedBy(OcrWord::index).forEachIndexed { index, word ->
+            db.insertOrThrow(
+                "ocr_words",
+                null,
+                ContentValues().apply {
+                    put("page_id", pageId)
+                    put("word_index", index)
+                    put("text", word.text)
+                    put("left_pt", word.left)
+                    put("top_pt", word.top)
+                    put("right_pt", word.right)
+                    put("bottom_pt", word.bottom)
+                    put("confidence", word.confidence)
+                    if (sourceSha == null || pageIndex == null) {
+                        putNull("source_sha")
+                        putNull("pdf_page_index")
+                    } else {
+                        put("source_sha", sourceSha)
+                        put("pdf_page_index", pageIndex)
+                    }
+                },
+            )
+        }
+        db.delete("recognition", "page_id = ? and source = 'ocr'", arrayOf(pageId))
+        val recognizedText = words.sortedBy(OcrWord::index).joinToString(" ") { it.text }
+        if (recognizedText.isNotBlank()) {
+            db.insertOrThrow(
+                "recognition",
+                null,
+                ContentValues().apply {
+                    put("id", UUID.randomUUID().toString())
+                    put("page_id", pageId)
+                    put("source", "ocr")
+                    put("language", language)
+                    put("text", recognizedText)
+                    put("updated_at", System.currentTimeMillis())
+                    if (sourceSha == null || pageIndex == null) {
+                        putNull("source_sha")
+                        putNull("pdf_page_index")
+                    } else {
+                        put("source_sha", sourceSha)
+                        put("pdf_page_index", pageIndex)
+                    }
+                },
+            )
+        }
+    }
+
     suspend fun recognizedText(pageId: String): String? = withContext(Dispatchers.IO) {
         helper.readableDatabase.rawQuery("select text from recognition where page_id = ? and source = 'ink'", arrayOf(pageId)).use { c -> if (c.moveToFirst()) c.getString(0) else null }
     }
 
-    suspend fun search(query: String): List<SearchHit> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String): List<SearchHit> = searchResults(query).hits
+
+    suspend fun searchResults(query: String): SearchResults = withContext(Dispatchers.IO) {
         val q = TextNormalizer.normalize(query).text
-        if (q.isEmpty()) return@withContext emptyList()
+        if (q.isEmpty()) return@withContext SearchResults(emptyList(), 0)
         val database = helper.readableDatabase
+        val displayed = ArrayList<SearchHit>(SearchResults.MAX_DISPLAY_RESULTS)
+        var totalMatches = 0
+        fun addMatch(hit: SearchHit) {
+            totalMatches++
+            if (displayed.size < SearchResults.MAX_DISPLAY_RESULTS) displayed += hit
+        }
+        fun snippet(text: String): String {
+            val normalized = TextNormalizer.normalize(text)
+            val at = normalized.text.indexOf(q)
+            if (at < 0) return ""
+            val (start, end) = normalized.sourceRange(text, at, at + q.length)
+            return text.substring((start - 40).coerceAtLeast(0), (end + 60).coerceAtMost(text.length)).replace('\n', ' ')
+        }
         val titleMatches = LibrarySearch.findMatches(
             query,
             loadNotebooks().map { LibrarySearchDocument(it.id, it.title, it.originalFilename) },
@@ -1017,64 +1308,83 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                 while (c.moveToNext()) putIfAbsent(c.getString(1), c.getString(0) to c.getInt(2))
             }
         }
-        val titleHits = titleMatches.mapNotNull { match ->
-            val page = firstPageByNotebook[match.document.notebookId] ?: return@mapNotNull null
-            SearchHit(
-                pageId = page.first,
-                notebookId = match.document.notebookId,
-                notebookTitle = match.document.title,
-                pageIndex = page.second,
-                snippet = match.snippet,
-                source = match.source,
+        titleMatches.forEach { match ->
+            currentCoroutineContext().ensureActive()
+            val page = firstPageByNotebook[match.document.notebookId] ?: return@forEach
+            addMatch(SearchHit(page.first, match.document.notebookId, match.document.title, page.second, match.snippet, match.source))
+        }
+
+        data class RecognitionCursor(val notebookUpdatedAt: Long, val rowUpdatedAt: Long, val id: String)
+        var recognitionCursor: RecognitionCursor? = null
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val cursor = recognitionCursor
+            val predicate = if (cursor == null) "" else
+                " and (n.updated_at < ? or (n.updated_at = ? and (r.updated_at < ? or (r.updated_at = ? and r.id < ?))))"
+            val args = if (cursor == null) emptyArray() else arrayOf(
+                cursor.notebookUpdatedAt.toString(), cursor.notebookUpdatedAt.toString(),
+                cursor.rowUpdatedAt.toString(), cursor.rowUpdatedAt.toString(), cursor.id,
             )
-        }
-        val recognitionHits = database.rawQuery(
-            """select r.page_id, p.notebook_id, n.title, r.text, r.source,
-                      (select count(*) from pages p2 where p2.notebook_id = p.notebook_id and p2.sort_key <= p.sort_key and p2.deleted_at is null) as idx
-               from recognition r join pages p on p.id = r.page_id join notebooks n on n.id = p.notebook_id
-               where p.deleted_at is null and n.deleted_at is null
-               order by n.updated_at desc limit 2000""", emptyArray()
-        ).use { c ->
-            buildList {
-                while (c.moveToNext() && titleHits.size + size < 100) {
+            var rows = 0
+            var last: RecognitionCursor? = null
+            database.rawQuery(
+                """select r.page_id, p.notebook_id, n.title, r.text, r.source,
+                          (select count(*) from pages p2 where p2.notebook_id = p.notebook_id and p2.sort_key <= p.sort_key and p2.deleted_at is null) as idx,
+                          n.updated_at, r.updated_at, r.id
+                   from recognition r join pages p on p.id = r.page_id join notebooks n on n.id = p.notebook_id
+                   where p.deleted_at is null and n.deleted_at is null$predicate
+                     and (r.source <> 'ocr' or (r.source_sha is not null and r.pdf_page_index is not null
+                         and exists (select 1 from assets a where a.id = p.asset_id and a.sha256 = r.source_sha
+                             and p.pdf_page_index = r.pdf_page_index)))
+                   order by n.updated_at desc, r.updated_at desc, r.id desc limit ${SEARCH_PAGE_SIZE}""",
+                args,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    rows++
+                    currentCoroutineContext().ensureActive()
                     val text = c.getString(3)
-                    val normalized = TextNormalizer.normalize(text)
-                    val at = normalized.text.indexOf(q)
-                    if (at >= 0) {
-                        val (start, end) = normalized.sourceRange(text, at, at + q.length)
-                        val snippet = text.substring((start - 40).coerceAtLeast(0), (end + 60).coerceAtMost(text.length)).replace('\n', ' ')
-                        add(SearchHit(c.getString(0), c.getString(1), c.getString(2), c.getInt(5), snippet, c.getString(4)))
-                        if (size == 100) break
-                    }
+                    val snippet = snippet(text)
+                    if (snippet.isNotEmpty()) addMatch(SearchHit(c.getString(0), c.getString(1), c.getString(2), c.getInt(5), snippet, c.getString(4)))
+                    last = RecognitionCursor(c.getLong(6), c.getLong(7), c.getString(8))
                 }
             }
+            if (rows < SEARCH_PAGE_SIZE) break
+            recognitionCursor = last ?: break
         }
-        if (titleHits.size + recognitionHits.size >= 100) {
-            return@withContext (titleHits + recognitionHits).take(100)
-        }
-        val markHits = database.rawQuery(
-            """select m.page_id, p.notebook_id, n.title, m.text, m.note,
-                      (select count(*) from pages p2 where p2.notebook_id = p.notebook_id and p2.sort_key <= p.sort_key and p2.deleted_at is null) as idx
-               from pdf_marks m join pages p on p.id = m.page_id join notebooks n on n.id = p.notebook_id
-               where m.deleted = 0 and p.deleted_at is null and n.deleted_at is null
-               order by m.updated_at desc limit 1000""",
-            emptyArray(),
-        ).use { c ->
-            buildList {
-                while (c.moveToNext() && titleHits.size + recognitionHits.size + size < 100) {
+
+        data class MarkCursor(val rowUpdatedAt: Long, val id: String)
+        var markCursor: MarkCursor? = null
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val cursor = markCursor
+            val predicate = if (cursor == null) "" else " and (m.updated_at < ? or (m.updated_at = ? and m.id < ?))"
+            val args = if (cursor == null) emptyArray() else arrayOf(
+                cursor.rowUpdatedAt.toString(), cursor.rowUpdatedAt.toString(), cursor.id,
+            )
+            var rows = 0
+            var last: MarkCursor? = null
+            database.rawQuery(
+                """select m.page_id, p.notebook_id, n.title, m.text, m.note,
+                          (select count(*) from pages p2 where p2.notebook_id = p.notebook_id and p2.sort_key <= p.sort_key and p2.deleted_at is null) as idx,
+                          m.updated_at, m.id
+                   from pdf_marks m join pages p on p.id = m.page_id join notebooks n on n.id = p.notebook_id
+                   where m.deleted = 0 and p.deleted_at is null and n.deleted_at is null$predicate
+                   order by m.updated_at desc, m.id desc limit ${SEARCH_PAGE_SIZE}""",
+                args,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    rows++
+                    currentCoroutineContext().ensureActive()
                     val content = listOf(c.getString(3), c.getString(4).orEmpty()).filter(String::isNotBlank).joinToString(" ")
-                    val normalized = TextNormalizer.normalize(content)
-                    val at = normalized.text.indexOf(q)
-                    if (at >= 0) {
-                        val (start, end) = normalized.sourceRange(content, at, at + q.length)
-                        val snippet = content.substring((start - 40).coerceAtLeast(0), (end + 60).coerceAtMost(content.length))
-                            .replace('\n', ' ')
-                        add(SearchHit(c.getString(0), c.getString(1), c.getString(2), c.getInt(5), snippet, "pdf_mark"))
-                    }
+                    val snippet = snippet(content)
+                    if (snippet.isNotEmpty()) addMatch(SearchHit(c.getString(0), c.getString(1), c.getString(2), c.getInt(5), snippet, "pdf_mark"))
+                    last = MarkCursor(c.getLong(6), c.getString(7))
                 }
             }
+            if (rows < SEARCH_PAGE_SIZE) break
+            markCursor = last ?: break
         }
-        return@withContext (titleHits + recognitionHits + markHits).take(100)
+        SearchResults(displayed, totalMatches)
     }
 
     suspend fun renameNotebook(id: String, title: String) = withContext(Dispatchers.IO) {
@@ -1149,8 +1459,14 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         val db = helper.writableDatabase
         val now = System.currentTimeMillis()
         val newId = UUID.randomUUID().toString()
-        db.beginTransaction()
+        val manualCopyPlans = mutableListOf<ManualRepairCopyPlan>()
+        var transactionCommitted = false
         try {
+            stageManualRepairCopy(pageId, newId)?.let { manualCopyPlans += it }
+            publishManualRepairCopies(manualCopyPlans)
+            db.beginTransaction()
+            try {
+                manualCopyPlans.firstOrNull()?.let { verifyManualRepairCopy(db, pageId, it) }
             val pages = loadPagesForPage(pageId)
             val sourceIndex = pages.indexOfFirst { it.id == pageId }
             require(sourceIndex >= 0) { "Page does not exist" }
@@ -1210,12 +1526,21 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             if (batches.isNotEmpty()) mark("stroke_batches", newId)
 
             val blocks = db.rawQuery(
-                "select x_pt, y_pt, w_pt, direction, content, rotation_degrees from text_blocks where page_id = ? and deleted_at is null",
+                "select x_pt, y_pt, w_pt, direction, content, font_size_pt, color_argb, rotation_degrees from text_blocks where page_id = ? and deleted_at is null",
                 arrayOf(pageId),
             ).use { c ->
                 buildList {
                     while (c.moveToNext()) add(
-                        StoredTextBlock(c.getFloat(0), c.getFloat(1), c.getFloat(2), c.getString(3), c.getString(4), c.getFloat(5)),
+                        StoredTextBlock(
+                            x = c.getFloat(0),
+                            y = c.getFloat(1),
+                            width = c.getFloat(2),
+                            direction = c.getString(3),
+                            content = c.getString(4),
+                            fontSizePt = c.getFloat(5),
+                            colorArgb = if (c.isNull(6)) null else c.getInt(6),
+                            rotationDegrees = c.getFloat(7),
+                        ),
                     )
                 }
             }
@@ -1224,6 +1549,8 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                 db.insertOrThrow("text_blocks", null, ContentValues().apply {
                     put("id", id); put("page_id", newId); put("x_pt", block.x); put("y_pt", block.y)
                     put("w_pt", block.width); put("direction", block.direction); put("content", block.content)
+                    put("font_size_pt", block.fontSizePt)
+                    if (block.colorArgb == null) putNull("color_argb") else put("color_argb", block.colorArgb)
                     put("rotation_degrees", block.rotationDegrees)
                     put("updated_at", now)
                 })
@@ -1250,22 +1577,81 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                 mark("page_images", imageId)
             }
 
+            val sourceAuthority = currentPdfSource(db, pageId)
+            val (ocrWhere, ocrArgs) = if (sourceAuthority != null) {
+                "page_id = ? and source_sha = ? and pdf_page_index = ?" to arrayOf(pageId, sourceAuthority.first, sourceAuthority.second.toString())
+            } else {
+                "page_id = ? and source_sha is null and pdf_page_index is null" to arrayOf(pageId)
+            }
             db.rawQuery(
-                "select source, language, text from recognition where page_id = ? and source <> 'text'",
-                arrayOf(pageId),
+                "select word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence, source_sha, pdf_page_index from ocr_words where $ocrWhere order by word_index",
+                ocrArgs,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val word = StoredOcrWord(
+                        index = cursor.getInt(0),
+                        text = cursor.getString(1),
+                        left = cursor.getFloat(2),
+                        top = cursor.getFloat(3),
+                        right = cursor.getFloat(4),
+                        bottom = cursor.getFloat(5),
+                        confidence = cursor.getFloat(6),
+                        sourceSha = cursor.getStringOrNull(7),
+                        pdfPageIndex = if (cursor.isNull(8)) null else cursor.getInt(8),
+                    )
+                    db.insertOrThrow("ocr_words", null, ContentValues().apply {
+                        put("page_id", newId)
+                        put("word_index", word.index)
+                        put("text", word.text)
+                        put("left_pt", word.left)
+                        put("top_pt", word.top)
+                        put("right_pt", word.right)
+                        put("bottom_pt", word.bottom)
+                        put("confidence", word.confidence)
+                        if (word.sourceSha == null) putNull("source_sha") else put("source_sha", word.sourceSha)
+                        if (word.pdfPageIndex == null) putNull("pdf_page_index") else put("pdf_page_index", word.pdfPageIndex)
+                    })
+                }
+            }
+
+            val recognitionWhere = if (sourceAuthority != null) {
+                "page_id = ? and source <> 'text' and (source <> 'ocr' or (source_sha = ? and pdf_page_index = ?))"
+            } else {
+                "page_id = ? and source <> 'text' and (source <> 'ocr' or (source_sha is null and pdf_page_index is null))"
+            }
+            val recognitionArgs = if (sourceAuthority != null) {
+                arrayOf(pageId, sourceAuthority.first, sourceAuthority.second.toString())
+            } else {
+                arrayOf(pageId)
+            }
+            db.rawQuery(
+                "select source, language, text, source_sha, pdf_page_index from recognition where $recognitionWhere",
+                recognitionArgs,
             ).use { c ->
                 while (c.moveToNext()) {
                     db.insertOrThrow("recognition", null, ContentValues().apply {
                         put("id", UUID.randomUUID().toString()); put("page_id", newId); put("source", c.getString(0))
                         put("language", c.getStringOrNull(1)); put("text", c.getString(2)); put("updated_at", now)
+                        if (c.isNull(3)) putNull("source_sha") else put("source_sha", c.getString(3))
+                        if (c.isNull(4)) putNull("pdf_page_index") else put("pdf_page_index", c.getInt(4))
                     })
                 }
             }
             indexTextBlocks(newId)
+            manualCopyPlans.firstOrNull()?.let { verifyManualRepairDestination(db, it) }
+            // recognition is page-scoped in SyncEngine; queue the complete derived set after
+            // copying source-owned OCR/ink rows and rebuilding the duplicate's typed-text index.
+            mark("recognition", newId)
             touchNotebook(source.notebookId, now)
             db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            } finally {
+                db.endTransaction()
+            }
+            transactionCommitted = true
+            finalizeManualRepairCopies(manualCopyPlans)
+        } catch (error: Throwable) {
+            if (!transactionCommitted) discardManualRepairCopies(manualCopyPlans)
+            throw error
         }
         notifyChanged()
         newId
@@ -1283,8 +1669,16 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             val db = helper.writableDatabase
             val now = System.currentTimeMillis()
             val newNotebookId = UUID.randomUUID().toString()
-            db.beginTransaction()
+            val plannedPageIds = selected.map { UUID.randomUUID().toString() }
+            val manualCopyPlans = mutableListOf<ManualRepairCopyPlan>()
+            var transactionCommitted = false
             try {
+                selected.forEachIndexed { index, page ->
+                    stageManualRepairCopy(page.id, plannedPageIds[index])?.let { manualCopyPlans += it }
+                }
+                publishManualRepairCopies(manualCopyPlans)
+                db.beginTransaction()
+                try {
                 db.insertOrThrow("notebooks", null, ContentValues().apply {
                     put("id", newNotebookId)
                     put("title", title.trim().ifBlank { "${sourceNotebook.title} (pages $firstPage-$lastPage)" })
@@ -1296,9 +1690,12 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                     put("created_at", now)
                     put("updated_at", now)
                 })
-                mark("notebooks", newNotebookId)
+                markInTransaction(db, "notebooks", newNotebookId)
                 selected.forEachIndexed { index, page ->
-                    val newPageId = UUID.randomUUID().toString()
+                    val newPageId = plannedPageIds[index]
+                    manualCopyPlans.firstOrNull { it.copy.sourcePageId == page.id }?.let {
+                        verifyManualRepairCopy(db, page.id, it)
+                    }
                     db.insertOrThrow("pages", null, ContentValues().apply {
                         put("id", newPageId)
                         put("notebook_id", newNotebookId)
@@ -1313,7 +1710,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                         put("created_at", now)
                         put("updated_at", now)
                     })
-                    mark("pages", newPageId)
+                    markInTransaction(db, "pages", newPageId)
 
                     db.rawQuery(
                         "select layer, revision, stroke_count, data from stroke_batches where page_id = ?",
@@ -1329,7 +1726,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                                 put("data", cursor.getBlob(3))
                                 put("updated_at", now)
                             })
-                            mark("stroke_batches", newPageId)
+                            markInTransaction(db, "stroke_batches", newPageId)
                         }
                     }
                     db.rawQuery(
@@ -1351,7 +1748,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                                 put("rotation_degrees", cursor.getFloat(7))
                                 put("updated_at", now)
                             })
-                            mark("text_blocks", id)
+                            markInTransaction(db, "text_blocks", id)
                         }
                     }
                     db.rawQuery(
@@ -1370,7 +1767,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                                 put("h_pt", cursor.getFloat(4))
                                 put("updated_at", now)
                             })
-                            mark("page_images", id)
+                            markInTransaction(db, "page_images", id)
                         }
                     }
                     db.rawQuery(
@@ -1394,14 +1791,84 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                                 put("updated_at", now)
                                 put("deleted", 0)
                             })
-                            mark("pdf_marks", id)
+                            markInTransaction(db, "pdf_marks", id)
                         }
+                    }
+                    val sourceAuthority = currentPdfSource(db, page.id)
+                    val recognitionWhere = if (sourceAuthority != null) {
+                        "page_id = ? and source <> 'text' and (source <> 'ocr' or (source_sha = ? and pdf_page_index = ?))"
+                    } else {
+                        "page_id = ? and source <> 'text' and (source <> 'ocr' or (source_sha is null and pdf_page_index is null))"
+                    }
+                    val recognitionArgs = if (sourceAuthority != null) {
+                        arrayOf(page.id, sourceAuthority.first, sourceAuthority.second.toString())
+                    } else {
+                        arrayOf(page.id)
+                    }
+                    db.rawQuery(
+                        "select source, language, text, source_sha, pdf_page_index from recognition where $recognitionWhere",
+                        recognitionArgs,
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            db.insertOrThrow("recognition", null, ContentValues().apply {
+                                put("id", UUID.randomUUID().toString())
+                                put("page_id", newPageId)
+                                put("source", cursor.getString(0))
+                                if (cursor.isNull(1)) putNull("language") else put("language", cursor.getString(1))
+                                put("text", cursor.getString(2))
+                                put("updated_at", now)
+                                if (cursor.isNull(3)) putNull("source_sha") else put("source_sha", cursor.getString(3))
+                                if (cursor.isNull(4)) putNull("pdf_page_index") else put("pdf_page_index", cursor.getInt(4))
+                            })
+                        }
+                    }
+                    db.rawQuery(
+                        "select 1 from recognition where page_id = ? and source = 'ocr' limit 1",
+                        arrayOf(newPageId),
+                    ).use { ocrRecognition ->
+                        if (ocrRecognition.moveToFirst()) {
+                            val (ocrWhere, ocrArgs) = if (sourceAuthority != null) {
+                                "page_id = ? and source_sha = ? and pdf_page_index = ?" to arrayOf(page.id, sourceAuthority.first, sourceAuthority.second.toString())
+                            } else {
+                                "page_id = ? and source_sha is null and pdf_page_index is null" to arrayOf(page.id)
+                            }
+                            db.rawQuery(
+                                "select word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence, source_sha, pdf_page_index from ocr_words where $ocrWhere order by word_index",
+                                ocrArgs,
+                            ).use { cursor ->
+                                while (cursor.moveToNext()) {
+                                    db.insertOrThrow("ocr_words", null, ContentValues().apply {
+                                        put("page_id", newPageId)
+                                        put("word_index", cursor.getInt(0))
+                                        put("text", cursor.getString(1))
+                                        put("left_pt", cursor.getFloat(2))
+                                        put("top_pt", cursor.getFloat(3))
+                                        put("right_pt", cursor.getFloat(4))
+                                        put("bottom_pt", cursor.getFloat(5))
+                                        put("confidence", cursor.getFloat(6))
+                                        if (cursor.isNull(7)) putNull("source_sha") else put("source_sha", cursor.getString(7))
+                                        if (cursor.isNull(8)) putNull("pdf_page_index") else put("pdf_page_index", cursor.getInt(8))
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    indexTextBlocks(newPageId, db, outboxInTransaction = true)
+                    manualCopyPlans.firstOrNull { it.copy.destinationPageId == newPageId }?.let {
+                        verifyManualRepairDestination(db, it)
                     }
                 }
                 db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+                } finally {
+                    db.endTransaction()
+                }
+                transactionCommitted = true
+                finalizeManualRepairCopies(manualCopyPlans)
+            } catch (error: Throwable) {
+                if (!transactionCommitted) discardManualRepairCopies(manualCopyPlans)
+                throw error
             }
+            runCatching { onLocalChange?.invoke() }
             notifyChanged()
             newNotebookId
         }
@@ -1601,6 +2068,49 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         }
     }
 
+    /**
+     * Updates an existing batch in place so its id and child/history relationships survive. The
+     * caller holds the per-page save lock and an open transaction, so the existence check and the
+     * insert cannot be interleaved with another stroke writer.
+     */
+    private fun saveStrokesSQL(
+        db: SQLiteDatabase,
+        pageId: String,
+        data: ByteArray,
+        strokeCount: Int,
+        layer: Int,
+        now: Long,
+    ): Int {
+        val current = db.rawQuery(
+            "select id, revision from stroke_batches where page_id = ? and layer = ?",
+            arrayOf(pageId, layer.toString()),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) to cursor.getInt(1) else null
+        }
+        if (current != null) {
+            val nextRevision = current.second + 1
+            check(db.update("stroke_batches", ContentValues().apply {
+                put("revision", nextRevision)
+                put("stroke_count", strokeCount)
+                put("data", data)
+                put("updated_at", now)
+            }, "id = ?", arrayOf(current.first)) == 1) {
+                "Stroke batch disappeared while updating"
+            }
+            return nextRevision
+        }
+        db.insertOrThrow("stroke_batches", null, ContentValues().apply {
+            put("id", UUID.randomUUID().toString())
+            put("page_id", pageId)
+            put("layer", layer)
+            put("revision", 1)
+            put("stroke_count", strokeCount)
+            put("data", data)
+            put("updated_at", now)
+        })
+        return 1
+    }
+
     suspend fun saveStrokes(
         pageId: String,
         data: ByteArray,
@@ -1616,17 +2126,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             val applied = saveStates.withSerializedWrite(pageId, generation) {
                 db.beginTransaction()
                 try {
-                    db.execSQL(
-                        """insert into stroke_batches(id, page_id, layer, revision, stroke_count, data, updated_at)
-                           values (?, ?, ?, 1, ?, ?, ?)
-                           on conflict(page_id, layer) do update set revision = revision + 1, stroke_count = excluded.stroke_count,
-                           data = excluded.data, updated_at = excluded.updated_at""",
-                        arrayOf<Any?>(UUID.randomUUID().toString(), pageId, layer, strokeCount, data, now)
-                    )
-                    revision = db.rawQuery("select revision from stroke_batches where page_id = ? and layer = ?", arrayOf(pageId, layer.toString())).use {
-                        check(it.moveToFirst()) { "Stroke write disappeared before commit" }
-                        it.getInt(0)
-                    }
+                    revision = saveStrokesSQL(db, pageId, data, strokeCount, layer, now)
                     require(db.update("pages", ContentValues().apply { put("updated_at", now) }, "id = ?", arrayOf(pageId)) == 1) {
                         "Page disappeared while saving strokes"
                     }
@@ -1710,6 +2210,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                         put("segments", "[]")
                         put("active", 1)
                     })
+                    markInTransaction(db, "recordings", id)
                     inserted = true
                 }
             }
@@ -1794,16 +2295,22 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             "id = ?",
             arrayOf(recordingId),
         )
+        mark("recordings", recordingId)
         notifyChanged()
     }
 
     suspend fun recoverInterruptedAudioRecordings() = withContext(Dispatchers.IO) {
-        helper.writableDatabase.update(
+        val db = helper.writableDatabase
+        val changedIds = db.rawQuery("select id from recordings where active = 1", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        db.update(
             "recordings",
             ContentValues().apply { put("active", 0); put("updated_at", System.currentTimeMillis()) },
             "active = 1",
             null,
         )
+        changedIds.forEach { mark("recordings", it) }
         notifyChanged()
     }
 
@@ -1814,6 +2321,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             "id = ?",
             arrayOf(recordingId),
         )
+        mark("recordings", recordingId)
         notifyChanged()
     }
 
@@ -1834,6 +2342,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                 }
             }
             db.update("recordings", ContentValues().apply { put("deleted", if (deleted) 1 else 0); put("updated_at", now) }, "id = ?", arrayOf(recordingId))
+            markInTransaction(db, "recordings", recordingId)
             if (!deleted) {
                 val segments = db.rawQuery("select segments from recordings where id = ?", arrayOf(recordingId)).use { if (it.moveToFirst()) JSONArray(it.getString(0)) else JSONArray() }
                 for (index in 0 until segments.length()) {
@@ -1856,7 +2365,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         itemKey: String,
         timeMs: Long,
     ) = withContext(Dispatchers.IO) {
-        helper.writableDatabase.insertWithOnConflict(
+        val inserted = helper.writableDatabase.insertWithOnConflict(
             "ink_timestamps",
             null,
             ContentValues().apply {
@@ -1868,7 +2377,22 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             },
             SQLiteDatabase.CONFLICT_IGNORE,
         )
+        if (inserted != -1L) mark("ink_timestamps", listOf("ink", recordingId, pageId, itemKind, itemKey).joinToString(":"))
         notifyChanged()
+    }
+
+    /** Remove links whose stroke identity is no longer present; never retarget them by index. */
+    suspend fun invalidateStrokeAudioLinks(pageId: String, validKeys: Set<String>) = withContext(Dispatchers.IO) {
+        val db = helper.writableDatabase
+        val args = mutableListOf(pageId)
+        val placeholders = validKeys.joinToString(",") { "?" }
+        args += validKeys
+        val where = if (validKeys.isEmpty()) {
+            "page_id = ? and item_kind = 'stroke'"
+        } else {
+            "page_id = ? and item_kind = 'stroke' and item_key not in ($placeholders)"
+        }
+        if (db.delete("ink_timestamps", where, args.toTypedArray()) > 0) notifyChanged()
     }
 
     suspend fun inkTimestamps(recordingId: String): List<InkTimestamp> = withContext(Dispatchers.IO) {
@@ -1885,12 +2409,14 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
     }
 
     suspend fun addAudioMarker(recordingId: String, timeMs: Long, kind: String) = withContext(Dispatchers.IO) {
-        helper.writableDatabase.insert("audio_markers", null, ContentValues().apply {
-            put("id", UUID.randomUUID().toString())
+        val id = UUID.randomUUID().toString()
+        helper.writableDatabase.insertOrThrow("audio_markers", null, ContentValues().apply {
+            put("id", id)
             put("recording_id", recordingId)
             put("t_ms", timeMs.coerceAtLeast(0))
             put("kind", kind)
         })
+        mark("audio_markers", id)
         notifyChanged()
     }
 

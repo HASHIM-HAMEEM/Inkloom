@@ -82,7 +82,7 @@ class AudioRecordingService : Service() {
     }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change < 0) handler.post { synchronized(commandLock) { pauseForFocusLoss() } }
+        if (AudioFocusPolicy.shouldPause(change)) handler.post { synchronized(commandLock) { pauseForFocusLoss() } }
     }
 
     override fun onCreate() {
@@ -111,37 +111,10 @@ class AudioRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        synchronized(commandLock) {
-            stopping = true
-            handler.removeCallbacks(rollover)
-            val continuousId = recordingId
-            continuousCapture?.stop()
-            continuousCapture = null
-            if (continuousId != null && recorder == null) {
-                serviceScope.launch {
-                    try {
-                        segmentWrites.await()
-                        repository?.finishAudioRecording(continuousId)
-                    } finally {
-                        releaseSession(continuousId)
-                    }
-                }
-            }
-            if (recorder != null) {
-                val id = recordingId
-                val segment = finalizeSegment()
-                if (id != null) serviceScope.launch {
-                    try {
-                        segment?.let { enqueueSegment(id, it.name, it.durationMs) }
-                        segmentWrites.await()
-                        repository?.finishAudioRecording(id)
-                    } finally {
-                        releaseSession(id)
-                    }
-                }
-            }
+        val hasActiveCapture = synchronized(commandLock) {
+            recordingId != null || recorder != null || continuousCapture != null
         }
-        abandonAudioFocus()
+        if (hasActiveCapture) stopRecording() else abandonAudioFocus()
         super.onDestroy()
     }
 
@@ -303,35 +276,42 @@ class AudioRecordingService : Service() {
     }
 
     private fun stopRecording() {
-        if (stopping && recordingId == null && recorder == null && continuousCapture == null) return
-        stopping = true
-        handler.removeCallbacks(rollover)
-        val id = recordingId
-        continuousCapture?.stop()
-        continuousCapture = null
-        val segment = finalizeSegment()
-        recordingId = null
-        notebookId = null
-        paused = false
-        if (id != null) {
-            serviceScope.launch {
-                try {
-                    segment?.let { enqueueSegment(id, it.name, it.durationMs) }
-                    segmentWrites.await()
-                    repository?.finishAudioRecording(id)
-                } finally {
-                    releaseSession(id)
-                }
-                withContext(Dispatchers.Main) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
-            }
-        } else {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        val id: String?
+        val capture: ContinuousAudioCapture?
+        synchronized(commandLock) {
+            if (stopping) return
+            stopping = true
+            handler.removeCallbacks(rollover)
+            id = recordingId
+            capture = continuousCapture
+            continuousCapture = null
+            recordingId = null
+            notebookId = null
+            paused = false
         }
         abandonAudioFocus()
+        if (id == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        // AudioRecord.stop/join and MediaRecorder.stop/metadata parsing can block. Keep the
+        // foreground service and ownership gate until this serialized IO finalizer completes.
+        serviceScope.launch {
+            try {
+                capture?.stop()
+                val segment = if (capture == null) finalizeSegment() else null
+                segment?.let { enqueueSegment(id, it.name, it.durationMs) }
+                segmentWrites.await()
+                repository?.finishAudioRecording(id)
+            } finally {
+                releaseSession(id)
+            }
+            withContext(Dispatchers.Main) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
     }
 
     private fun enqueueSegment(id: String, name: String, durationMs: Long) {
@@ -404,10 +384,26 @@ class AudioRecordingService : Service() {
                 .setOnAudioFocusChangeListener(focusListener, handler)
                 .build()
             focusRequest = request
-            audioManager?.requestAudioFocus(request)
+            val result = audioManager?.requestAudioFocus(request) ?: AudioManager.AUDIOFOCUS_REQUEST_FAILED
+            if (!AudioFocusPolicy.isGranted(result)) {
+                throw IllegalStateException(
+                    if (result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+                        "Audio focus is delayed; recording did not start."
+                    } else {
+                        "Audio focus was denied; recording did not start."
+                    },
+                )
+            }
         } else {
             @Suppress("DEPRECATION")
-            audioManager?.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            val result = audioManager?.requestAudioFocus(
+                focusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            ) ?: AudioManager.AUDIOFOCUS_REQUEST_FAILED
+            if (!AudioFocusPolicy.isGranted(result)) {
+                throw IllegalStateException("Audio focus was denied; recording did not start.")
+            }
         }
     }
 

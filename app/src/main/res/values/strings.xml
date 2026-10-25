@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">NotePad</string>
+    <string name="action_close_split_view">Close split view</string>
+    <string name="split_view_unavailable_title">Side-by-side view unavailable</string>
+    <string name="split_view_pair_missing">This side-by-side pair is no longer available. The document was deleted or the pair was closed.</string>
+    <string name="split_view_partner_missing">One document in this side-by-side pair is no longer available.</string>
+    <string name="split_view_page_missing">This pane has no page to display. Return to the document and choose another page.</string>
+    <string name="accessibility_pdf_page">PDF page %1$d of %2$d. Double tap to show or hide reader controls. Long press to select text.</string>
+    <string name="accessibility_ink_page">Writing page. Use the writing tools to add ink, text, images, or audio.</string>
 </resources>

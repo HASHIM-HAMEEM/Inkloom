@@ -1,10 +1,16 @@
 package com.hashim.notepad.pdf
 
+import android.app.Application
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class PdfOcrPolicyTest {
     @Test
     fun arabicNotebookUsesArabicAndEnglishModels() {
@@ -62,6 +68,88 @@ class PdfOcrPolicyTest {
         assertFalse(PdfOcrPolicy.shouldRetryArabicWithSingleBlock("eng", automatic))
         assertTrue(PdfOcrPolicy.preferSingleBlock(automatic, singleBlock))
         assertFalse(PdfOcrPolicy.preferSingleBlock(singleBlock, automatic))
+    }
+
+    @Test
+    fun equalArabicCountPrefersMateriallyHigherConfidenceWithIdenticalCoverage() {
+        val automatic = listOf(
+            OcrBox("کتاب", 20, 20, 70, 40, 65f),
+            OcrBox("اور", 80, 20, 120, 40, 70f),
+        )
+        val singleBlock = listOf(
+            OcrBox("کِتاب", 20, 20, 70, 40, 82f),
+            OcrBox("اور", 80, 20, 120, 40, 84f),
+        )
+
+        assertEquals(2, automatic.count { PdfOcrPolicy.containsArabicScript(it.text) })
+        assertEquals(2, singleBlock.count { PdfOcrPolicy.containsArabicScript(it.text) })
+        assertTrue(PdfOcrPolicy.preferSingleBlock(automatic, singleBlock))
+        assertEquals(listOf("کِتاب", "اور"), singleBlock.map { it.text })
+        assertEquals(listOf(20, 80), singleBlock.map { it.left })
+    }
+
+    @Test
+    fun equalArabicCountWeakerRetryDoesNotDisplaceAutomaticResult() {
+        val automatic = listOf(
+            OcrBox("العربية", 0, 0, 55, 20, 91f),
+            OcrBox("لغة", 60, 0, 95, 20, 89f),
+        )
+        val weakerRetry = listOf(
+            OcrBox("العربيه", 0, 0, 55, 20, 84f),
+            OcrBox("لغة", 60, 0, 95, 20, 83f),
+        )
+
+        assertFalse(PdfOcrPolicy.preferSingleBlock(automatic, weakerRetry))
+    }
+
+    @Test
+    fun highConfidenceEqualCountRetryMissingAnAutomaticLineIsRejected() {
+        val automatic = listOf(
+            OcrBox("سطر", 0, 0, 40, 15, 60f),
+            OcrBox("ثان", 0, 35, 40, 50, 60f),
+            OcrBox("ثالث", 0, 70, 40, 85, 60f),
+        )
+        val missingMiddleLine = listOf(
+            OcrBox("سطر", 0, 0, 40, 15, 99f),
+            OcrBox("ثان", 45, 0, 85, 15, 99f),
+            OcrBox("ثالث", 0, 70, 40, 85, 99f),
+        )
+
+        assertFalse(PdfOcrPolicy.preferSingleBlock(automatic, missingMiddleLine))
+    }
+
+    @Test
+    fun bilingualDigitsAndNastaliqRemainRawWhileEqualArabicCountCanWin() {
+        val automatic = listOf(
+            OcrBox("کتاب", 0, 0, 45, 20, 58f),
+            OcrBox("42", 50, 0, 70, 20, 95f),
+            OcrBox("Chapter", 75, 0, 135, 20, 95f),
+        )
+        val singleBlock = listOf(
+            OcrBox("کِتاب", 0, 0, 45, 20, 81f),
+            OcrBox("42", 50, 0, 70, 20, 95f),
+            OcrBox("Chapter", 75, 0, 135, 20, 95f),
+        )
+
+        assertEquals(1, automatic.count { PdfOcrPolicy.containsArabicScript(it.text) })
+        assertEquals(1, singleBlock.count { PdfOcrPolicy.containsArabicScript(it.text) })
+        assertTrue(PdfOcrPolicy.preferSingleBlock(automatic, singleBlock))
+        assertEquals(listOf("کِتاب", "42", "Chapter"), singleBlock.map { it.text })
+    }
+
+    @Test
+    fun equalConfidenceTieIsDeterministicAndKeepsAutomaticCandidate() {
+        val automatic = listOf(
+            OcrBox("نص", 0, 0, 40, 20, 80f),
+            OcrBox("اور", 45, 0, 80, 20, 80f),
+        )
+        val tiedRetry = listOf(
+            OcrBox("نص", 0, 0, 40, 20, 80f),
+            OcrBox("اور", 45, 0, 80, 20, 80f),
+        )
+
+        assertFalse(PdfOcrPolicy.preferSingleBlock(automatic, tiedRetry))
+        assertFalse(PdfOcrPolicy.preferSingleBlock(automatic, tiedRetry))
     }
 
     @Test

@@ -4,7 +4,11 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -23,6 +27,9 @@ object Crypto {
     private const val TAG_BITS = 128
     const val KEY_CHECK_PLAINTEXT = "notepad-key-check-v1"
     private val random = SecureRandom()
+
+    /** Test-only fault-injection seam; production uses [replaceAuthenticatedFile]. */
+    internal var installHookForTest: ((File, File) -> Unit)? = null
 
     fun randomBytes(n: Int) = ByteArray(n).also { random.nextBytes(it) }
 
@@ -67,11 +74,12 @@ object Crypto {
     }
 
     /**
-     * Decrypts an [encrypt]-format file into [output]. Plaintext goes to a temporary file that only replaces
-     * [output] after the authentication tag has been verified, so a corrupt download never becomes an asset.
+     * Authenticates and streams a download into a private temporary file. The destination is replaced
+     * only after GCM authentication succeeds. Replacement never deletes the existing destination first;
+     * an injected or filesystem installation failure therefore leaves the prior good file intact.
      */
     fun decryptFile(key: ByteArray, input: File, output: File) {
-        val partial = File(output.parentFile, "${output.name}.part")
+        val partial = File(output.parentFile ?: error("Output has no parent"), ".${output.name}.${UUID.randomUUID()}.part")
         try {
             input.inputStream().buffered().use { ins ->
                 val iv = ByteArray(IV_BYTES).also { DataInputStream(ins).readFully(it) }
@@ -84,13 +92,45 @@ object Crypto {
                         if (n < 0) break
                         cipher.update(buffer, 0, n)?.let { if (it.isNotEmpty()) out.write(it) }
                     }
+                    // doFinal verifies the authentication tag before any install is attempted.
                     out.write(cipher.doFinal())
                 }
             }
-            if (output.exists()) output.delete()
-            if (!partial.renameTo(output)) throw java.io.IOException("Could not store decrypted file ${output.name}")
+            (installHookForTest ?: ::replaceAuthenticatedFile)(partial, output)
         } finally {
             partial.delete()
+        }
+    }
+
+    private fun replaceAuthenticatedFile(partial: File, output: File) {
+        try {
+            Files.move(
+                partial.toPath(), output.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Fall through to the rollback-safe replacement for filesystems without atomic replace.
+        } catch (_: UnsupportedOperationException) {
+            // Some Android providers report the same capability gap without the NIO exception.
+        } catch (failure: Exception) {
+            // A failed atomic move leaves the destination untouched by contract; do not attempt a
+            // delete/rename sequence that could turn an install failure into data loss.
+            throw failure
+        }
+
+        val previous = if (output.exists()) {
+            File(output.parentFile ?: error("Output has no parent"), ".${output.name}.${UUID.randomUUID()}.previous")
+                .also { require(output.renameTo(it)) { "Could not stage existing output ${output.name}" } }
+        } else null
+        try {
+            require(partial.renameTo(output)) { "Could not store decrypted file ${output.name}" }
+            previous?.delete()
+        } catch (failure: Throwable) {
+            output.delete()
+            previous?.takeIf { it.exists() }?.renameTo(output)
+            throw failure
         }
     }
 

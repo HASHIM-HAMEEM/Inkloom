@@ -14,6 +14,7 @@ internal object PdfOcrPolicy {
     private const val LINE_EVIDENCE_RATIO = 1.15f
     private const val CONFIDENCE_TIE_BREAK = 15f
     private const val LOW_CONFIDENCE_MEAN = 55f
+    private const val MIN_EQUAL_COUNT_SCRIPT_CONFIDENCE_LEAD = 8f
     // A retry must still lead on confidence/completeness, but 0.08 rejects the recorded strong two/three-word
     // candidates (their leads are 0.071 and 0.045 respectively). Keep a bounded, meaningful 0.04 lead.
     private const val MIN_CANDIDATE_REPLACEMENT_MARGIN = 0.04f
@@ -154,9 +155,25 @@ internal object PdfOcrPolicy {
         return urduScore > arabicScore && hasConservativeSpatialCoverage(urduPass, arabicPass)
     }
 
-    fun preferSingleBlock(automatic: List<OcrBox>, singleBlock: List<OcrBox>): Boolean =
-        arabicWordCount(singleBlock) > arabicWordCount(automatic) &&
-            hasConservativeSpatialCoverage(singleBlock, automatic)
+    /**
+     * Prefer the bounded PSM_SINGLE_BLOCK retry without treating raw word count as an accuracy oracle.
+     *
+     * A larger Arabic-script count remains sufficient only when the retry covers every automatic visual line. When
+     * counts are equal, the retry must retain that same line/extent coverage and provide a material Arabic-script
+     * confidence lead. The selected boxes are returned by the engine unchanged: this policy never normalizes text,
+     * invents tokens, or remaps source coordinates.
+     */
+    fun preferSingleBlock(automatic: List<OcrBox>, singleBlock: List<OcrBox>): Boolean {
+        val automaticScriptWords = arabicWordCount(automatic)
+        val singleBlockScriptWords = arabicWordCount(singleBlock)
+        if (singleBlockScriptWords < automaticScriptWords) return false
+        if (!hasConservativeRetryCoverage(singleBlock, automatic)) return false
+        if (singleBlockScriptWords > automaticScriptWords) return true
+
+        val automaticScriptConfidence = scriptMeanConfidence(automatic, "ara")
+        val singleBlockScriptConfidence = scriptMeanConfidence(singleBlock, "ara")
+        return singleBlockScriptConfidence >= automaticScriptConfidence + MIN_EQUAL_COUNT_SCRIPT_CONFIDENCE_LEAD
+    }
 
     /** True for the Urdu primary pass; such pages also get a separate English pass merged by [mergeLatinWords]. */
     fun isUrduPass(language: String): Boolean = language.split('+').firstOrNull() == "urd"
@@ -342,7 +359,31 @@ internal object PdfOcrPolicy {
             candidateLines >= (baselineLines - 1).coerceAtLeast(1)
     }
 
+    /** Retry-specific coverage is stricter than replacement coverage: every automatic visual line must survive. */
+    private fun hasConservativeRetryCoverage(candidate: List<OcrBox>, baseline: List<OcrBox>): Boolean {
+        if (candidate.isEmpty()) return false
+        if (baseline.isEmpty()) return true
+        val candidateExtent = boxExtent(candidate)
+        val baselineExtent = boxExtent(baseline)
+        if (coveredInterval(candidateExtent.left, candidateExtent.right, baselineExtent.left, baselineExtent.right) < MIN_RETRY_AXIS_COVERAGE ||
+            coveredInterval(candidateExtent.top, candidateExtent.bottom, baselineExtent.top, baselineExtent.bottom) < MIN_RETRY_AXIS_COVERAGE
+        ) return false
+
+        val candidateLines = visualLines(candidate)
+        return visualLines(baseline).all { baselineLine ->
+            candidateLines.any { candidateLine ->
+                abs(candidateLine.center - baselineLine.center) <= maxOf(6f, 0.5f * maxOf(candidateLine.height, baselineLine.height)) &&
+                    coveredInterval(candidateLine.left, candidateLine.right, baselineLine.left, baselineLine.right) >= MIN_RETRY_AXIS_COVERAGE
+            }
+        }
+    }
+
     private data class BoxExtent(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    private data class VisualLine(val extent: BoxExtent, val center: Float, val height: Float) {
+        val left: Int get() = extent.left
+        val right: Int get() = extent.right
+    }
 
     private fun boxExtent(words: List<OcrBox>): BoxExtent = BoxExtent(
         left = words.minOf { it.left },
@@ -365,6 +406,26 @@ internal object PdfOcrPolicy {
             if (centers.none { abs(center - it) <= maxOf(6f, height * 0.5f) }) centers += center
         }
         return centers.size
+    }
+
+    private fun visualLines(words: List<OcrBox>): List<VisualLine> {
+        val lines = mutableListOf<MutableList<OcrBox>>()
+        words.sortedBy { (it.top + it.bottom) / 2f }.forEach { word ->
+            val center = (word.top + word.bottom) / 2f
+            val height = (word.bottom - word.top).coerceAtLeast(1)
+            val line = lines.firstOrNull { wordsInLine ->
+                val lineCenter = wordsInLine.map { (it.top + it.bottom) / 2f }.average().toFloat()
+                abs(center - lineCenter) <= maxOf(6f, 0.5f * maxOf(height, wordsInLine.maxOf { (it.bottom - it.top).coerceAtLeast(1) }))
+            }
+            if (line == null) lines += mutableListOf(word) else line += word
+        }
+        return lines.map { line ->
+            VisualLine(
+                extent = boxExtent(line),
+                center = line.map { (it.top + it.bottom) / 2f }.average().toFloat(),
+                height = (line.maxOf { it.bottom } - line.minOf { it.top }).coerceAtLeast(1).toFloat(),
+            )
+        }
     }
 
     private const val MIN_CONFIDENCE_TO_TRUST_ARABIC = 65.0

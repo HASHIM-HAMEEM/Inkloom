@@ -1,0 +1,10 @@
+// Inspection/CI only: leave application signing configuration untouched.
+// An unsigned preview is NOT a release or an install-compatible update.
+gradle.beforeProject { project ->
+    project.plugins.withId('com.android.application') {
+        project.extensions.getByName('androidComponents').finalizeDsl { android ->
+            android.buildTypes.getByName('preview').signingConfig = null
+            project.logger.lifecycle('Unsigned inspection only: no preview key generated; no release/update approval.')
+        }
+    }
+}

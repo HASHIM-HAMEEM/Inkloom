@@ -42,7 +42,7 @@ android {
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 48
+        versionCode = 49
         versionName = "0.19.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -86,7 +86,7 @@ android {
         create("preview") {
             initWith(getByName("release"))
             applicationIdSuffix = ".fullpreview"
-            versionNameSuffix = "-safety1"
+            versionNameSuffix = "-review2"
             matchingFallbacks += listOf("release")
             signingConfig = signingConfigs.getByName("debug")
         }

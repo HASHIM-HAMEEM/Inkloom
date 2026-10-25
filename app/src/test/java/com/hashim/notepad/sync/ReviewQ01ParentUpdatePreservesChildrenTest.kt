@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.DatabaseUtils
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hashim.notepad.data.InkHistoryStore
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.PageKind
@@ -19,38 +18,44 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.RobolectricTestRunner
 import java.io.File
 import kotlin.random.Random
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
 class ReviewQ01ParentUpdatePreservesChildrenTest {
     private lateinit var context: Context
     private lateinit var repo: NotePadRepository
+    private lateinit var authSecrets: JceProtectedSecretStore
     private val key = Random(401).nextBytes(32)
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences("notepad.auth", Context.MODE_PRIVATE).edit().clear().commit()
+        authSecrets = JceProtectedSecretStore(
+            context.getSharedPreferences("q01-captured-protected-session", Context.MODE_PRIVATE).also { it.edit().clear().commit() },
+            ByteArray(32) { (it + 17).toByte() },
+        )
+        authSecrets.write(
+            ProtectedSecretNames.AUTH_SESSION,
+            JSONObject().put("user_id", "q01-user").put("email", "q01@example.com")
+                .put("access_token", "q01-token").put("refresh_token", "q01-refresh")
+                .put("expires_at", System.currentTimeMillis() + 3_600_000)
+                .toString().toByteArray(Charsets.UTF_8),
+        )
         NotePadRepository::class.java.getDeclaredField("instance").apply {
             isAccessible = true
             set(null, null)
         }
         context.deleteDatabase("notepad.db")
         repo = NotePadRepository.get(context)
-        context.getSharedPreferences("notepad.auth", Context.MODE_PRIVATE).edit()
-            .putString("uid", "q01-user")
-            .putString("email", "q01@example.com")
-            .putString("access", "q01-token")
-            .putString("refresh", "q01-refresh")
-            .putLong("exp", System.currentTimeMillis() + 3_600_000)
-            .commit()
     }
 
     private fun engine(transport: SyncJsonTransport? = null) =
-        if (transport == null) SyncEngine(context, repo, AuthManager(context)) { key }
-        else SyncEngine(context, repo, AuthManager(context), { key }, transport)
+        if (transport == null) SyncEngine(context, repo, AuthManager(context, authSecrets)) { key }
+        else SyncEngine(context, repo, AuthManager(context, authSecrets), { key }, transport)
 
     private fun remoteNotebook(id: String, title: String, updatedAt: String) = JSONObject().apply {
         put("id", id)
@@ -61,6 +66,7 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         put("created_at", "2025-01-01T00:00:00Z")
         put("updated_at", updatedAt)
         put("deleted_at", JSONObject.NULL)
+        put("sync_version", 1)
     }
 
     private fun remotePage(id: String, notebookId: String, updatedAt: String) = JSONObject().apply {
@@ -77,6 +83,7 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         put("created_at", "2025-01-01T00:00:00Z")
         put("updated_at", updatedAt)
         put("deleted_at", JSONObject.NULL)
+        put("sync_version", 1)
     }
 
     private fun remoteRecording(id: String, notebookId: String, updatedAt: String) = JSONObject().apply {
@@ -88,6 +95,7 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         put("active", false)
         put("deleted", false)
         put("updated_at", updatedAt)
+        put("sync_version", 1)
     }
 
     private fun count(table: String, where: String? = null): Long =
@@ -138,6 +146,7 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         })
 
         val sync = engine()
+        acknowledgeAlreadySyncedFixture(sync, repo, "q01-user", "notebooks", notebook, serverVersion = 0L)
         assertTrue(sync.applyRemote("notebooks", remoteNotebook(notebook, "Remote title", "2099-01-01T00:00:00Z"), key, "token"))
         assertEquals("Remote title", db.rawQuery("select title from notebooks where id = ?", arrayOf(notebook)).use { it.moveToFirst(); it.getString(0) })
         assertEquals(1L, count("pages", "id = '$page'"))
@@ -161,6 +170,7 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         assertEquals(456L, repo.audioMarkers(recording).single().timeMs)
         assertEquals(byteArrayOf(0, 9).toList(), db.rawQuery("select data from ink_history where page_id = ?", arrayOf(page)).use { it.moveToFirst(); it.getBlob(0).toList() })
 
+        acknowledgeAlreadySyncedFixture(sync, repo, "q01-user", "pages", page, serverVersion = 0L)
         assertTrue(sync.applyRemote("pages", remotePage(page, notebook, "2099-01-02T00:00:00Z"), key, "token"))
         assertEquals(90, db.rawQuery("select rotation from pages where id = ?", arrayOf(page)).use { it.moveToFirst(); it.getInt(0) })
         assertEquals(1L, count("stroke_batches", "page_id = '$page'"))
@@ -171,6 +181,7 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         assertEquals(1L, count("ink_history", "page_id = '$page'"))
         assertArrayEquals(byteArrayOf(1, 2, 3), repo.loadStrokes(page))
 
+        acknowledgeAlreadySyncedFixture(sync, repo, "q01-user", "recordings", recording, serverVersion = 0L)
         assertTrue(sync.applyRemote("recordings", remoteRecording(recording, notebook, "2099-01-03T00:00:00Z"), key, "token"))
         assertEquals(1L, count("recordings", "id = '$recording'"))
         assertEquals(1L, count("ink_timestamps", "recording_id = '$recording'"))
@@ -207,7 +218,9 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         })
         InkHistoryStore.record(db, page, 0, 1, 3, byteArrayOf(9), 10L, "q01-page-history", capturedAt = 10L)
 
-        assertTrue(engine().applyRemote("pages", remotePage(page, notebook, "2099-02-01T00:00:00Z"), key, "token"))
+        val sync = engine()
+        acknowledgeAlreadySyncedFixture(sync, repo, "q01-user", "pages", page, serverVersion = 0L)
+        assertTrue(sync.applyRemote("pages", remotePage(page, notebook, "2099-02-01T00:00:00Z"), key, "token"))
         assertEquals(90, db.rawQuery("select rotation from pages where id = ?", arrayOf(page)).use { it.moveToFirst(); it.getInt(0) })
         assertArrayEquals(byteArrayOf(4, 5, 6), repo.loadStrokes(page))
         assertEquals(1L, count("text_blocks", "page_id = '$page'"))
@@ -226,7 +239,9 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         repo.addInkTimestamp(recording, page, "stroke", "s1", 123L)
         repo.addAudioMarker(recording, 456L, "bookmark")
 
-        assertTrue(engine().applyRemote("recordings", remoteRecording(recording, notebook, "2099-03-01T00:00:00Z"), key, "token"))
+        val sync = engine()
+        acknowledgeAlreadySyncedFixture(sync, repo, "q01-user", "recordings", recording, serverVersion = 0L)
+        assertTrue(sync.applyRemote("recordings", remoteRecording(recording, notebook, "2099-03-01T00:00:00Z"), key, "token"))
         assertEquals("Remote title", repo.helper.readableDatabase.rawQuery("select title from recordings where id = ?", arrayOf(recording)).use { it.moveToFirst(); it.getString(0) })
         assertEquals(1L, count("ink_timestamps", "recording_id = '$recording'"))
         assertEquals(1L, count("audio_markers", "recording_id = '$recording'"))
@@ -240,13 +255,11 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
         val malformed = remoteNotebook("remote-parent", "Remote", "2099-01-04T00:00:00Z")
             .put("title_enc", "not-hex")
         var notebookRequest = 0
-        val transport = SyncJsonTransport { method, path, _, _, _ ->
-            val body = when {
-                method == "GET" && path.startsWith("/rest/v1/notebooks?") && notebookRequest++ == 0 -> JSONArray().put(malformed).toString()
-                method == "GET" -> "[]"
-                else -> "[]"
-            }
-            HttpResponse(200, body.toByteArray())
+        val server = VersionedSyncTestServer("q01-user")
+        val transport = SyncJsonTransport { method, path, token, requestBody, headers ->
+            if (method == "GET" && path.startsWith("/rest/v1/notebooks?") && notebookRequest++ == 0) {
+                HttpResponse(200, JSONArray().put(malformed).toString().toByteArray())
+            } else server.json(method, path, token, requestBody, headers)
         }
 
         var failed = false
@@ -264,22 +277,16 @@ class ReviewQ01ParentUpdatePreservesChildrenTest {
     @Test
     fun ReviewQ01_successfulParentApplyAcknowledgesCursorAfterCommit() = runBlocking {
         val remote = remoteNotebook("remote-parent", "Remote", "2099-01-05T00:00:00Z")
-        var sent = false
-        val transport = SyncJsonTransport { method, path, _, _, _ ->
-            val body = when {
-                method == "GET" && path.startsWith("/rest/v1/notebooks?") && !sent -> {
-                    sent = true
-                    JSONArray().put(remote).toString()
-                }
-                method == "GET" -> "[]"
-                else -> "[]"
-            }
-            HttpResponse(200, body.toByteArray())
-        }
+        val server = VersionedSyncTestServer("q01-user")
+        server.seed("notebooks", remote, 17)
+        val transport = server
 
         engine(transport).sync()
-        val cursor = SyncCursorCodec.decode(engine().meta("pull.notebooks"))
-        assertEquals("remote-parent", cursor.id)
+        assertEquals(null, engine().meta("pull.notebooks"))
+        assertTrue(repo.helper.readableDatabase.rawQuery(
+            "select 1 from ${SyncConvergence.LOCAL_VERSIONS} where user_id = ? and table_name = 'notebooks' and row_id = 'remote-parent' and server_version = 17",
+            arrayOf("q01-user"),
+        ).use { it.moveToFirst() })
         assertEquals("Remote", repo.helper.readableDatabase.rawQuery("select title from notebooks where id = 'remote-parent'", null).use { it.moveToFirst(); it.getString(0) })
     }
 

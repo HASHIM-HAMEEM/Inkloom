@@ -13,24 +13,76 @@ import com.hashim.notepad.data.OcrWord
 import com.hashim.notepad.data.NotePadRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
-class PdfOcrWorker(
+fun interface PdfOcrRepositoryFactory {
+    fun create(context: Context): NotePadRepository
+
+    companion object {
+        val production = PdfOcrRepositoryFactory { context -> NotePadRepository.get(context) }
+    }
+}
+
+/**
+ * Narrow production seam for worker execution. The default implementation below remains the
+ * real PDFium/Tesseract path; host tests inject only page input/output, never a fake worker.
+ */
+interface PdfOcrRuntime : AutoCloseable {
+    fun textGeometry(file: File, password: String?, pageIndex: Int, sourceRevision: String): PdfGeometryTextLayer
+    fun render(file: File, password: String?, pageIndex: Int, targetWidth: Int, sourceRevision: String): android.graphics.Bitmap
+    fun recognize(bitmap: android.graphics.Bitmap, language: String): List<OcrBox>
+    val lastRecognitionStats: PdfOcrEngine.RecognitionStats
+}
+
+fun interface PdfOcrRuntimeFactory {
+    fun create(context: Context): PdfOcrRuntime
+
+    companion object {
+        val production = PdfOcrRuntimeFactory { context -> ProductionPdfOcrRuntime(context) }
+    }
+}
+
+private class ProductionPdfOcrRuntime(private val context: Context) : PdfOcrRuntime {
+    private val engine = PdfOcrEngine(context)
+
+    override fun textGeometry(file: File, password: String?, pageIndex: Int, sourceRevision: String): PdfGeometryTextLayer =
+        PdfSourceCache.withSource(context, file, password, sourceRevision) { it.textGeometry(pageIndex) }
+
+    override fun render(file: File, password: String?, pageIndex: Int, targetWidth: Int, sourceRevision: String): android.graphics.Bitmap =
+        PdfSourceCache.withSource(context, file, password, sourceRevision) { it.render(pageIndex, targetWidth) }
+
+    override fun recognize(bitmap: android.graphics.Bitmap, language: String): List<OcrBox> = engine.recognize(bitmap, language)
+
+    override val lastRecognitionStats: PdfOcrEngine.RecognitionStats
+        get() = engine.lastRecognitionStats
+
+    override fun close() = engine.close()
+}
+
+class PdfOcrWorker @JvmOverloads constructor(
     context: Context,
     params: WorkerParameters,
+    private val manualRepairStore: PdfOcrManualRepairStore = FilePdfOcrManualRepairStore(context),
+    private val repositoryFactory: PdfOcrRepositoryFactory = PdfOcrRepositoryFactory.production,
+    private val runtimeFactory: PdfOcrRuntimeFactory = PdfOcrRuntimeFactory.production,
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val notebookId = inputData.getString(KEY_NOTEBOOK_ID) ?: return failure("Missing notebook id")
-        val repo = NotePadRepository.get(applicationContext)
+        val repo = repositoryFactory.create(applicationContext)
         val notebook = repo.notebooks().first().firstOrNull { it.id == notebookId }
             ?: return failure("Notebook not found: $notebookId")
         val pages = repo.pages(notebookId).first()
         val requestedPageId = inputData.getString(KEY_PAGE_ID)
         val forceRecognition = inputData.getBoolean(KEY_FORCE_RECOGNITION, false)
+        val manualRepair = inputData.getBoolean(KEY_MANUAL_REPAIR, false)
         val pdfPages = pages.filter {
             it.kind.db == "pdf" && it.assetId != null && (requestedPageId == null || it.id == requestedPageId)
         }
@@ -62,7 +114,7 @@ class PdfOcrWorker(
         var activeSourceSha = ""
         var activePageIndex = 0
         try {
-            PdfOcrEngine(applicationContext).use { engine ->
+            runtimeFactory.create(applicationContext).use { runtime ->
             pdfPages.forEachIndexed { pageOrder, page ->
                 if (isStopped) {
                     emitCancellationProgress(lowConfidenceTotal, lowConfidencePages, preservedTotal, preservedPages)
@@ -74,17 +126,20 @@ class PdfOcrWorker(
                 activePageId = page.id
                 activeSourceSha = asset.sha256
                 activePageIndex = pageIndex
+                val sourceToken = PdfOcrSourceToken(asset.id, asset.sha256, pageIndex)
                 val embeddedLayer = withContext(PdfiumDispatcher.dispatcher) {
-                    PdfSourceCache.withSource(
-                        applicationContext,
+                    runtime.textGeometry(
                         File(asset.localPath),
                         PdfPasswordVault(applicationContext).read(asset.id),
-                        sourceRevision = asset.sha256,
-                    ) { it.textGeometry(pageIndex) }
+                        pageIndex,
+                        asset.sha256,
+                    )
                 }
                 val embedded = embeddedLayer.text
                 val scannedPage = OcrMixedPage.needsRecognition(embeddedLayer, page.heightPt)
-                val existingWords = repo.ocrWords(page.id)
+                // Only words accepted for this exact asset SHA/page index participate in skip and
+                // quality policy. Legacy/null-provenance rows are deliberately invisible here.
+                val existingWords = repo.ocrWords(page.id, asset.sha256, pageIndex)
                 val currentResult = stamps.isCurrent(page.id, asset.sha256, pageIndex, ocrLanguage, existingWords)
                 val hasOcrWords = scannedPage && currentResult
                 if (PdfOcrPolicy.shouldSkipPage(scannedPage, hasOcrWords, forceRecognition)) {
@@ -110,12 +165,13 @@ class PdfOcrWorker(
                     ),
                 )
                 val bitmap = withContext(PdfiumDispatcher.dispatcher) {
-                    PdfSourceCache.withSource(
-                        applicationContext,
+                    runtime.render(
                         File(asset.localPath),
                         PdfPasswordVault(applicationContext).read(asset.id),
-                        sourceRevision = asset.sha256,
-                    ) { it.render(pageIndex, targetWidth) }
+                        pageIndex,
+                        targetWidth,
+                        asset.sha256,
+                    )
                 }
                 val bitmapWidth = bitmap.width
                 val bitmapHeight = bitmap.height
@@ -133,11 +189,11 @@ class PdfOcrWorker(
                             preservedPages = preservedPages,
                         ),
                     )
-                    withContext(Dispatchers.Default) { engine.recognize(bitmap, ocrLanguageForNotebook(notebook.language)) }
+                    withContext(Dispatchers.Default) { runtime.recognize(bitmap, ocrLanguageForNotebook(notebook.language)) }
                 } finally {
                     bitmap.recycle()
                 }
-                retryCount += engine.lastRecognitionStats.retryCount
+                retryCount += runtime.lastRecognitionStats.retryCount
                 val candidateBoxes = boxes.filter { it.text.isNotBlank() && it.right > it.left && it.bottom > it.top && it.confidence.isFinite() }
                 val words = candidateBoxes.mapIndexed { index, box ->
                     val rect = OcrGeometry.bitmapRectToPdf(
@@ -179,6 +235,7 @@ class PdfOcrWorker(
                             OcrBox(word.text, word.left.toInt(), word.top.toInt(), word.right.toInt(), word.bottom.toInt(), word.confidence)
                         },
                         repairLegacyGeometry = !currentResult,
+                        manualRepair = manualRepair,
                     )
                     if (!persistCandidate) {
                         stamps.record(page.id, asset.sha256, pageIndex, ocrLanguage, "preserved", message = "Candidate did not replace existing text")
@@ -186,18 +243,73 @@ class PdfOcrWorker(
                         addStatusSample(preservedPages, page.id)
                         Log.i(TAG, "Preserved existing text layer/page OCR page=${page.id}")
                     } else {
-                        repo.replaceOcrWords(page.id, words, notebook.language)
-                        stamps.record(page.id, asset.sha256, pageIndex, ocrLanguage,
-                            if (PdfOcrPolicy.isLowConfidence(candidateBoxes)) "partial" else "complete", acceptedWords = words)
-                        recognizedWords += words.size
-                        recognizedPages++
-                        if (candidateBoxes.isNotEmpty()) {
-                            meanConfidenceTotal += pageQuality.meanConfidence
-                            qualityPages++
+                        // Keep the DB replacement and manual marker as one serialized publication boundary.
+                        // Recognition/PDFium work remains outside this lock. The repository CAS also protects
+                        // against non-worker writers and same-page source changes that do not take this lock.
+                        val applied = publicationMutex(repo, page.id).withLock {
+                            currentCoroutineContext().ensureActive()
+                            if (isStopped) throw CancellationException("OCR canceled before publication page=${page.id}")
+                            val committed = repo.replaceOcrWordsIfSource(
+                                page.id,
+                                asset.sha256,
+                                pageIndex,
+                                words,
+                                notebook.language,
+                                expectedWords = existingWords,
+                            )
+                            if (!committed) {
+                                false
+                            } else {
+                                if (manualRepair) {
+                                    try {
+                                        // Publish only after the real SQLite replacement commits. Workers for
+                                        // this page cannot interleave another row/marker publication here.
+                                        manualRepairStore.recordAccepted(page.id, sourceToken, words)
+                                    } catch (cancelled: CancellationException) {
+                                        // A cancellation is not a marker persistence failure and must not be
+                                        // converted into a generic retry or roll back another worker's rows.
+                                        throw cancelled
+                                    } catch (error: Throwable) {
+                                        // Roll back only when this exact source still owns this exact candidate.
+                                        // A newer same-source publication fails this expected-word CAS and survives.
+                                        runCatching {
+                                            withContext(NonCancellable) {
+                                                repo.replaceOcrWordsIfSource(
+                                                    page.id,
+                                                    asset.sha256,
+                                                    pageIndex,
+                                                    existingWords,
+                                                    notebook.language,
+                                                    expectedWords = words,
+                                                )
+                                            }
+                                        }.onFailure { restoreError ->
+                                            Log.e(TAG, "Could not restore previous OCR words after marker failure page=${page.id}", restoreError)
+                                        }
+                                        throw ManualRepairPersistenceException(page.id, error)
+                                    }
+                                }
+                                true
+                            }
                         }
-                        if (PdfOcrPolicy.isLowConfidence(candidateBoxes)) {
-                            lowConfidenceTotal++
-                            addStatusSample(lowConfidencePages, page.id)
+                        if (!applied) {
+                            stamps.record(page.id, asset.sha256, pageIndex, ocrLanguage, "preserved", message = "PDF source changed while OCR was running")
+                            preservedTotal++
+                            addStatusSample(preservedPages, page.id)
+                            Log.i(TAG, "Discarded OCR candidate after PDF source changed page=${page.id}")
+                        } else {
+                            stamps.record(page.id, asset.sha256, pageIndex, ocrLanguage,
+                                if (PdfOcrPolicy.isLowConfidence(candidateBoxes)) "partial" else "complete", acceptedWords = words)
+                            recognizedWords += words.size
+                            recognizedPages++
+                            if (candidateBoxes.isNotEmpty()) {
+                                meanConfidenceTotal += pageQuality.meanConfidence
+                                qualityPages++
+                            }
+                            if (PdfOcrPolicy.isLowConfidence(candidateBoxes)) {
+                                lowConfidenceTotal++
+                                addStatusSample(lowConfidencePages, page.id)
+                            }
                         }
                     }
                 }
@@ -224,6 +336,10 @@ class PdfOcrWorker(
             Log.e(TAG, "OCR failed notebook=$notebookId pageId=$requestedPageId language=${notebook.language}", error)
             activePageId?.let { pageId ->
                 runCatching { stamps.record(pageId, activeSourceSha, activePageIndex, ocrLanguage, "failed", message = error.message) }
+            }
+            if (error is ManualRepairPersistenceException) {
+                Log.e(TAG, "Manual OCR authority was not persisted; retrying page=${error.pageId}", error.cause)
+                return Result.retry()
             }
             if (isStopped || error is CancellationException) {
                 emitCancellationProgress(lowConfidenceTotal, lowConfidencePages, preservedTotal, preservedPages)
@@ -261,11 +377,17 @@ class PdfOcrWorker(
         )
     }
 
+    private class ManualRepairPersistenceException(
+        val pageId: String,
+        cause: Throwable,
+    ) : IllegalStateException("Manual OCR authority could not be persisted for page=$pageId", cause)
+
     companion object {
         private const val TAG = "PdfOcrWorker"
         const val KEY_NOTEBOOK_ID = "notebook_id"
         const val KEY_PAGE_ID = "page_id"
         const val KEY_FORCE_RECOGNITION = "force_recognition"
+        const val KEY_MANUAL_REPAIR = "manual_repair"
         const val KEY_COMPLETED = "completed"
         const val KEY_TOTAL = "total"
         const val KEY_ERROR = "error"
@@ -292,7 +414,14 @@ class PdfOcrWorker(
         const val MAX_STATUS_SAMPLE_IDS = 32
         const val MAX_STATUS_ID_CHARS = 64
         const val MAX_STATUS_TEXT_CHARS = 512
+        private const val PUBLICATION_STRIPE_COUNT = 64
+        private val publicationLocks = Array(PUBLICATION_STRIPE_COUNT) { Mutex() }
         private val BUNDLED_MODELS = setOf("eng", "ara", "urd")
+
+        private fun publicationMutex(repo: NotePadRepository, pageId: String): Mutex {
+            val key = "${repo.publicationDatabaseKey}\u0000$pageId"
+            return publicationLocks[(key.hashCode() and Int.MAX_VALUE) % PUBLICATION_STRIPE_COUNT]
+        }
 
         internal fun shouldPersistCandidate(
             embeddedText: String,
@@ -302,7 +431,9 @@ class PdfOcrWorker(
             embeddedNeedsOcr: Boolean = false,
             candidateInPageCoordinates: List<OcrBox> = candidate,
             repairLegacyGeometry: Boolean = false,
+            manualRepair: Boolean = false,
         ): Boolean {
+            if (manualRepair) return PdfOcrManualRepairPolicy.shouldPersistCandidate(true, candidate)
             if (!embeddedNeedsOcr && !PdfOcrPolicy.shouldPersistOverEmbeddedText(embeddedText, candidate)) return false
             if (candidate.isEmpty()) return false
             if (repairLegacyGeometry && existingWords.isNotEmpty() &&

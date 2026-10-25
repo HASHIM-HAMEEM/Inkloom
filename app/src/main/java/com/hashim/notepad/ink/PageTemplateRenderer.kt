@@ -4,7 +4,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import com.hashim.notepad.data.PageKind
 
-internal object PageTemplateRenderer {
+/** Shared editor/export template geometry; export must not maintain a second template dialect. */
+object PageTemplateRenderer {
     private const val GAP = 24f
 
     fun draw(canvas: Canvas, paint: Paint, width: Float, height: Float, kind: PageKind) {

@@ -58,6 +58,13 @@ import kotlin.math.sin
 import kotlin.math.ceil
 import android.view.HapticFeedbackConstants
 import com.hashim.notepad.pdf.PdfInvert
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import java.io.File
 
 private const val HIGHLIGHTER_STRAIGHTEN_DELAY_MS = 450L
 private const val SHAPE_STRAIGHTEN_DELAY_MS = 450L
@@ -282,6 +289,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
     private var imagePageId: String? = null
     private var pageImages = emptyList<PageImage>()
     private val imageBitmaps = HashMap<String, Bitmap>()
+    private val imageBitmapRevisions = HashMap<String, String>()
+    private val imageDecodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var imageDecodeGeneration = 0L
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var currentStrokeId: InProgressStrokeId? = null
     private data class ShapeStrokeContext(val enabled: Boolean, val pageToInput: Matrix)
@@ -483,6 +493,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
     private var wetLayer: InProgressStrokesView = createWetLayer(wetLayerGeneration)
 
     init {
+        InkImageBitmapRegistry.register(this)
         setWillNotDraw(true)
         updateRulerPaints()
         addView(strokeLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -526,6 +537,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         runCatching { detachedLayer.flush(150, TimeUnit.MILLISECONDS, false) }
         runCatching { detachedLayer.sync(150, TimeUnit.MILLISECONDS) }
         detachedLayer.clearFinishedStrokesListeners()
+        imageDecodeGeneration++
+        clearImageBitmaps()
+        InkImageBitmapRegistry.unregister(this)
         replaceWetLayerOnAttach = true
         super.onDetachedFromWindow()
     }
@@ -537,6 +551,10 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
             wetLayer = createWetLayer(wetLayerGeneration)
             addView(wetLayer, index, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             replaceWetLayerOnAttach = false
+        }
+        InkImageBitmapRegistry.register(this)
+        if (imagePageId != null && pageImages.isNotEmpty()) {
+            scheduleImageDecode(imagePageId!!, pageImages, imageDecodeGeneration)
         }
         super.onAttachedToWindow()
     }
@@ -872,26 +890,85 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
     }
 
     fun setPageImages(pageId: String, images: List<PageImage>) {
+        val snapshot = images.toList()
+        val generation = ++imageDecodeGeneration
         if (imagePageId != pageId) {
             if (imageObjectEditMode) {
                 imageObjectEditMode = false
                 onImageObjectEditModeChanged?.invoke(false)
             }
-            imageBitmaps.clear()
+            clearImageBitmaps()
             imagePageId = pageId
         }
-        pageImages = images
+        pageImages = snapshot
+        val revisions = snapshot.associate { it.assetId to imageRevision(it) }
+        imageBitmaps.keys.toList().filter { revisions[it] != imageBitmapRevisions[it] }.forEach { assetId ->
+            imageBitmaps.remove(assetId)?.recycleIfNeeded()
+            imageBitmapRevisions.remove(assetId)
+        }
         clearSelection()
+        scheduleImageDecode(pageId, snapshot, generation)
+        strokeLayer.invalidate()
+    }
+
+    private fun scheduleImageDecode(pageId: String, images: List<PageImage>, generation: Long) {
         images.forEach { image ->
-            if (image.assetId !in imageBitmaps) {
+            val revision = imageRevision(image)
+            if (imageBitmaps[image.assetId] != null && imageBitmapRevisions[image.assetId] == revision) return@forEach
+            imageDecodeScope.launch {
+                currentCoroutineContext().ensureActive()
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(image.localPath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@launch
                 val target = max(image.wPt * scale, image.hPt * scale).roundToInt().coerceAtLeast(1)
                 var sample = 1
                 while (max(bounds.outWidth, bounds.outHeight) / sample > target * 2) sample *= 2
-                BitmapFactory.decodeFile(image.localPath, BitmapFactory.Options().apply { inSampleSize = sample })
-                    ?.let { imageBitmaps[image.assetId] = it }
+                currentCoroutineContext().ensureActive()
+                val decoded = BitmapFactory.decodeFile(image.localPath, BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }) ?: return@launch
+                if (!isAttachedToWindow) {
+                    decoded.recycleIfNeeded()
+                    return@launch
+                }
+                post {
+                    val current = pageImages.firstOrNull { it.assetId == image.assetId }
+                    val accepted = current != null && ImageDecodeFence.accepts(
+                        requestedPageId = pageId,
+                        currentPageId = imagePageId,
+                        requestedRevision = revision,
+                        currentRevision = imageRevision(current),
+                        requestedGeneration = generation,
+                        currentGeneration = imageDecodeGeneration,
+                    )
+                    if (!accepted) decoded.recycleIfNeeded()
+                    else {
+                        imageBitmaps.put(image.assetId, decoded)?.recycleIfNeeded()
+                        imageBitmapRevisions[image.assetId] = revision
+                        strokeLayer.invalidate()
+                    }
+                }
             }
+        }
+    }
+
+    private fun imageRevision(image: PageImage): String {
+        val file = File(image.localPath)
+        return "${image.assetId}:${image.updatedAt}:${image.localPath}:${file.length()}:${file.lastModified()}"
+    }
+
+    private fun clearImageBitmaps() {
+        imageBitmaps.values.forEach { it.recycleIfNeeded() }
+        imageBitmaps.clear()
+        imageBitmapRevisions.clear()
+    }
+
+    internal fun trimImageBitmaps(level: Int) {
+        imageDecodeGeneration++
+        clearImageBitmaps()
+        if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && imagePageId != null) {
+            scheduleImageDecode(imagePageId!!, pageImages, imageDecodeGeneration)
         }
         strokeLayer.invalidate()
     }
@@ -1042,9 +1119,10 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
                 nearestTime = time
             }
         }
+        val stableStrokeKeys = StrokeLinkIdentity.keys(strokes)
         strokes.forEachIndexed { index, stroke ->
             stroke.shape.computeBoundingBox()?.let { bounds ->
-                consider("stroke", "stroke:$index", RectF(bounds.xMin, bounds.yMin, bounds.xMax, bounds.yMax))
+                consider("stroke", stableStrokeKeys[index], RectF(bounds.xMin, bounds.yMin, bounds.xMax, bounds.yMax))
             }
         }
         textBlocks.forEach { block ->
@@ -2549,6 +2627,11 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         var i = 0
         while (i < strokes.size) {
             val s = strokes[i]
+            val bounds = s.shape.computeBoundingBox()
+            if (bounds != null && !EraserBoundsPolicy.intersectsExpandedSegment(prev, pt, radius, bounds.xMin, bounds.yMin, bounds.xMax, bounds.yMax)) {
+                i++
+                continue
+            }
             if (!hitsSegment(s, prev, pt, radius)) { i++; continue }
             changed = true
             if (!pixelEraser) { strokes.removeAt(i); continue }
@@ -2639,7 +2722,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         ))
     }
 
-    private companion object {
+    companion object {
+        internal fun trimAllImageBitmaps(level: Int) = InkImageBitmapRegistry.trimAll(level)
+
         const val ZOOM_LINE_PT = 56f
         const val ZOOM_STRIP_FRACTION = 0.32f
         const val MARGIN_PX = 12f
@@ -2658,4 +2743,8 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         const val RULER_ANGLE_BASELINE_PT = 4f
         const val RULER_SNAP_DISTANCE_PX = 24f
     }
+}
+
+private fun Bitmap.recycleIfNeeded() {
+    if (!isRecycled) recycle()
 }

@@ -9,6 +9,9 @@ import java.net.URLEncoder
  */
 data class SyncCursor(val updatedAt: String, val id: String? = null)
 
+/** Per-run keyset boundary. It is intentionally never written to sync_meta. */
+data class SyncVersionCursor(val version: Long, val id: String)
+
 object SyncCursorCodec {
     const val INITIAL_TIMESTAMP = "1970-01-01T00:00:00Z"
 
@@ -39,6 +42,15 @@ object SyncCursorCodec {
             "or=(updated_at.gt.$timestamp,and(updated_at.eq.$timestamp,id.gt.${queryComponent(cursor.id)}))"
         }
     }
+
+    /**
+     * Enumerates from the beginning of the server's committed order on every run. The boundary
+     * only advances within this invocation, so a commit that arrives after a prior run's last page
+     * cannot be hidden behind a permanent client timestamp watermark.
+     */
+    fun postgrestVersionWhere(cursor: SyncVersionCursor?): String = cursor?.let {
+        "or=(sync_version.gt.${it.version},and(sync_version.eq.${it.version},id.gt.${queryComponent(it.id)}))"
+    } ?: ""
 
     private fun queryComponent(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
 }

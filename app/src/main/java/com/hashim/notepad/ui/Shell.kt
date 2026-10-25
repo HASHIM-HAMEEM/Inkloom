@@ -162,7 +162,8 @@ private fun SyncStatusDot(state: SyncState) {
         SyncState.OFFLINE, SyncState.NEEDS_KEY -> t.warning
         SyncState.SIGNED_OUT, SyncState.DISABLED -> t.ink3
     }
-    val pulse = if (state == SyncState.SYNCING) {
+    val reducedMotion = rememberReducedMotion()
+    val pulse = if (state == SyncState.SYNCING && !reducedMotion) {
         val transition = rememberInfiniteTransition(label = "syncPulse")
         transition.animateFloat(
             initialValue = 0.45f,

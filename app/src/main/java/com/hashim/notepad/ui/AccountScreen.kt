@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hashim.notepad.sync.HttpException
 import com.hashim.notepad.sync.SyncManager
+import com.hashim.notepad.sync.SyncConflictSummary
 import com.hashim.notepad.sync.SyncState
 import com.hashim.notepad.ui.icons.AppIcons
 import kotlinx.coroutines.CancellationException
@@ -68,12 +69,19 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
     val t = NotePadTheme.tokens
     val sync = remember { SyncManager.get(context) }
     val status by sync.status.collectAsState()
+    val conflicts by sync.conflicts.collectAsState()
     val passphraseOnServer by sync.passphraseOnServer.collectAsState()
     val session by sync.auth.session.collectAsState()
+    val storageError by sync.auth.storageError.collectAsState()
     val audioCleanupEnabled by sync.audioCleanupEnabled.collectAsState()
     var cleanupPrompt by remember { mutableStateOf<String?>(null) }
+    var switchAccountPrompt by remember { mutableStateOf(false) }
+    var selectedConflict by remember { mutableStateOf<SyncConflictSummary?>(null) }
     LaunchedEffect(status.state, session?.userId) {
         if (status.state == SyncState.NEEDS_KEY) sync.checkPassphraseOnServer()
+    }
+    LaunchedEffect(session?.userId, status.lastSyncAt) {
+        if (session != null) sync.refreshConflicts()
     }
     val scope = rememberCoroutineScope()
     var email by remember { mutableStateOf(sync.auth.pendingConfirmationEmail.orEmpty()) }
@@ -156,6 +164,39 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                 }
 
                 StatusCard(look, headline, session?.email, status.lastSyncAt, if (session != null) status.pending else 0, status.message, accountState == SyncState.ERROR, showPending = session != null)
+
+                if (session != null && conflicts.isNotEmpty()) {
+                    InlineBanner(
+                        text = "A version from this device and a cloud version are both retained. Review the item before syncing again; nothing is silently discarded.",
+                        title = "${conflicts.size} sync conflict${if (conflicts.size == 1) "" else "s"} need review",
+                        tone = Tone.Warning,
+                        icon = AppIcons.CircleAlert,
+                    )
+                    SettingsGroup(title = "Retained versions") {
+                        conflicts.forEachIndexed { index, conflict ->
+                            if (index > 0) GroupDivider()
+                            SettingsRow(
+                                "${conflict.tableName} · ${conflict.rowId}",
+                                subtitle = "Cloud version ${conflict.remoteVersion}; ${conflict.originalDevice} and cloud candidates retained",
+                                icon = AppIcons.History,
+                                enabled = !busy,
+                                onClick = { selectedConflict = conflict },
+                            )
+                        }
+                    }
+                }
+
+                if (storageError != null && session == null) InlineBanner(
+                    text = storageError!!,
+                    title = "Secure storage unavailable",
+                    tone = Tone.Warning,
+                    icon = AppIcons.Lock,
+                    actionLabel = "Retry secure storage",
+                    onAction = { run {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sync.auth.reload() }
+                        null
+                    } },
+                )
 
                 when (accountState) {
                     SyncState.DISABLED -> InlineBanner(
@@ -251,6 +292,14 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                     }
                     else -> SettingsGroup {
                         SettingsRow(
+                            "Switch sync account",
+                            subtitle = "Your local notes will be queued for the new account only after you confirm.",
+                            icon = AppIcons.User,
+                            enabled = !busy,
+                            onClick = { switchAccountPrompt = true },
+                        )
+                        GroupDivider()
+                        SettingsRow(
                             "Sync now",
                             subtitle = if (status.pending > 0) "${status.pending} change${if (status.pending == 1) "" else "s"} waiting" else "Check for changes from other devices",
                             icon = AppIcons.Refresh,
@@ -310,6 +359,52 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                     },
                     dismissButton = { AppTextButton("Cancel", onClick = { cleanupPrompt = null }) },
                 )
+                if (switchAccountPrompt) AppAlertDialog(
+                    onDismissRequest = { if (!busy) switchAccountPrompt = false },
+                    title = { Text("Switch sync account?") },
+                    text = {
+                        Text("This disconnects the current credentials and encryption key. Notes already on this device stay here; after you connect another account, you explicitly authorize this local library to be delivered to that account. Nothing is deleted or silently merged.")
+                    },
+                    confirmButton = {
+                        AppButton("Continue", onClick = {
+                            switchAccountPrompt = false
+                            run {
+                                sync.signOut()
+                                addingAccount = true
+                                "Current account disconnected. Enter the next account to continue."
+                            }
+                        }, enabled = !busy)
+                    },
+                    dismissButton = { AppTextButton("Cancel", onClick = { switchAccountPrompt = false }, enabled = !busy) },
+                )
+                selectedConflict?.let { conflict ->
+                    AppAlertDialog(
+                        onDismissRequest = { if (!busy) selectedConflict = null },
+                        title = { Text("Review retained versions") },
+                        text = {
+                            Text("${conflict.tableName} · ${conflict.rowId}\nCloud version ${conflict.remoteVersion} is retained alongside this device's encrypted candidate. Choose a version only if this account and passphrase are still active.")
+                        },
+                        confirmButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AppButton("Keep this device", onClick = {
+                                    run {
+                                        val message = sync.keepLocalConflict(conflict)
+                                        selectedConflict = null
+                                        message
+                                    }
+                                }, enabled = !busy)
+                                AppButton("Use this cloud version", onClick = {
+                                    run {
+                                        val message = sync.useCloudConflict(conflict)
+                                        selectedConflict = null
+                                        message
+                                    }
+                                }, enabled = !busy, kind = ButtonKind.Outlined)
+                            }
+                        },
+                        dismissButton = { AppTextButton("Cancel", onClick = { selectedConflict = null }, enabled = !busy) },
+                    )
+                }
 
                 AnimatedVisibility(error != null, enter = fadeIn(), exit = fadeOut()) {
                     InlineBanner(error.orEmpty(), tone = Tone.Danger, icon = AppIcons.CircleAlert)

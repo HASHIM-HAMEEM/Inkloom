@@ -21,6 +21,30 @@ class PdfOcrWorkerContractTest {
     }
 
     @Test
+    fun onlyExplicitManualRepairBypassesEmbeddedGuardForValidCandidate() {
+        val candidate = listOf(OcrBox("deliberate", 0, 0, 40, 20, 99f))
+        assertTrue(
+            PdfOcrWorker.shouldPersistCandidate(
+                embeddedText = "A complete embedded PDF text layer with enough context",
+                existingWords = emptyList(),
+                candidate = candidate,
+                language = "eng",
+                manualRepair = true,
+            ),
+        )
+        assertFalse(
+            PdfOcrWorker.shouldPersistCandidate(
+                embeddedText = "A complete embedded PDF text layer with enough context",
+                existingWords = emptyList(),
+                candidate = candidate,
+                language = "eng",
+                manualRepair = false,
+            ),
+        )
+        assertFalse(PdfOcrManualRepairPolicy.shouldPersistCandidate(true, emptyList()))
+    }
+
+    @Test
     fun workerKeepsExistingOcrWhenRetryIsWeakerAndAcceptsMeaningfullyStrongerRetry() {
         val existing = listOf(OcrWord("page", 0, "العربية", 0f, 0f, 50f, 20f, 93f))
         val weak = listOf(OcrBox("عع", 0, 0, 50, 20, 35f))

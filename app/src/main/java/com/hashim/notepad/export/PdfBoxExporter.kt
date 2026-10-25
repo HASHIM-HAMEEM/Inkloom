@@ -114,9 +114,32 @@ class PdfBoxExporter(
                     output.addPage(target)
                 }
                 target.rotation = planned.page.rotation
-                if (page.kind != PageKind.PDF) drawTemplate(output, target, page)
-                if (options.includeInk || options.includeImages || options.includeText || options.flattenMarks) {
+                val paperArgb = parsePaperColor(snapshot.paperColor)
+                if (page.kind != PageKind.PDF) {
+                    appendNativeOverlay(
+                        output,
+                        target,
+                        page,
+                        paperArgb,
+                        strokes = emptyList(),
+                        includePaperAndTemplate = true,
+                    )
+                }
+                if (options.includeImages || options.includeText || options.flattenMarks) {
                     drawLocalContent(output, target, pageSnapshot, options, marks.filter { it.pageId == page.id && !it.deleted })
+                }
+                if (options.includeInk) {
+                    val strokes = pageSnapshot.strokeData?.let(::decodeStrokes) ?: emptyList()
+                    if (strokes.isNotEmpty()) {
+                        appendNativeOverlay(
+                            output,
+                            target,
+                            page,
+                            paperArgb,
+                            strokes,
+                            includePaperAndTemplate = false,
+                        )
+                    }
                 }
                 if (options.includeText) drawOcrText(output, target, pageSnapshot)
                 val pageMarks = marks.filter { it.pageId == page.id && !it.deleted }
@@ -175,23 +198,18 @@ class PdfBoxExporter(
             if (options.includeImages) {
                 model.images.forEach { image ->
                     currentCoroutineContext().ensureActive()
-                    runCatching {
-                        val xObject = PDImageXObject.createFromFileByContent(File(image.localPath), document)
-                        stream.drawImage(
-                            xObject,
-                            image.xPt,
-                            pageModel.heightPt - image.yPt - image.hPt,
-                            image.wPt,
-                            image.hPt,
-                        )
+                    val xObject = try {
+                        PDImageXObject.createFromFileByContent(File(image.localPath), document)
+                    } catch (failure: Throwable) {
+                        throw IllegalStateException("Could not decode selected image ${image.id}", failure)
                     }
-                }
-            }
-            if (options.includeInk) {
-                model.strokeData?.let { bytes ->
-                    runCatching { StrokeStore.decode(bytes) }.getOrDefault(emptyList()).forEach { stroke ->
-                        drawStroke(stream, stroke, pageModel.heightPt)
-                    }
+                    stream.drawImage(
+                        xObject,
+                        image.xPt,
+                        pageModel.heightPt - image.yPt - image.hPt,
+                        image.wPt,
+                        image.hPt,
+                    )
                 }
             }
             if (options.includeText) drawTextBlocks(document, stream, pageModel, model.textBlocks)
@@ -237,41 +255,39 @@ class PdfBoxExporter(
         }
     }
 
-    private fun drawStroke(stream: PDPageContentStream, stroke: Stroke, pageHeight: Float) {
-        if (stroke.inputs.size < 2) return
-        val color = stroke.brush.colorIntArgb
-        val alpha = android.graphics.Color.alpha(color) / 255f
-        val highlighter = stroke.brush.family == StockBrushes.highlighter()
-        val red = android.graphics.Color.red(color) / 255f
-        val green = android.graphics.Color.green(color) / 255f
-        val blue = android.graphics.Color.blue(color) / 255f
-        stream.saveGraphicsState()
-        if (alpha < 1f || highlighter) {
-            applyStrokeGraphicsState(stream, alpha, highlighter)
+    private fun decodeStrokes(bytes: ByteArray): List<Stroke> = try {
+        StrokeStore.decode(bytes)
+    } catch (failure: Throwable) {
+        throw IllegalStateException("Could not decode selected ink", failure)
+    }
+
+    private fun parsePaperColor(raw: String?): Int = raw?.let {
+        try {
+            android.graphics.Color.parseColor(it)
+        } catch (failure: IllegalArgumentException) {
+            throw IllegalArgumentException("Invalid notebook paper color", failure)
         }
-        stream.setStrokingColor(red, green, blue)
-        stream.setNonStrokingColor(red, green, blue)
-        stream.setLineWidth(stroke.brush.size.coerceAtLeast(0.35f))
-        stream.setLineCapStyle(1)
-        stream.setLineJoinStyle(1)
-        val first = stroke.inputs[0]
-        val last = stroke.inputs[stroke.inputs.size - 1]
-        if (stroke.brush.family == InkBrushFamilies.tape) {
-            val left = minOf(first.x, last.x)
-            val right = maxOf(first.x, last.x)
-            val y = pageHeight - (first.y + last.y) / 2f
-            val thickness = stroke.brush.size.coerceAtLeast(1f)
-            stream.addRect(left, y - thickness / 2f, maxOf(1f, right - left), thickness)
-            stream.fill()
-        } else {
-            stream.moveTo(first.x, pageHeight - first.y)
-            for (index in 1 until stroke.inputs.size) {
-                val point = stroke.inputs[index]
-                stream.lineTo(point.x, pageHeight - point.y)
-            }
-            stream.stroke()
+    } ?: android.graphics.Color.WHITE
+
+    private fun appendNativeOverlay(
+        document: PDDocument,
+        page: PDPage,
+        model: Page,
+        paperArgb: Int,
+        strokes: List<Stroke>,
+        includePaperAndTemplate: Boolean,
+    ) {
+        val bitmap = PdfNativeRasterOverlay.render(
+            page = model,
+            paperArgb = paperArgb,
+            strokes = strokes,
+            includePaperAndTemplate = includePaperAndTemplate,
+        )
+        try {
+            PdfNativeRasterOverlay.drawIntoPdf(document, page, bitmap)
+        } finally {
+            bitmap.recycle()
         }
-        stream.restoreGraphicsState()
     }
 
     private suspend fun drawTextBlocks(
@@ -326,43 +342,7 @@ class PdfBoxExporter(
         }
     }
 
-    private fun drawTemplate(document: PDDocument, page: PDPage, model: Page) {
-        if (model.kind == PageKind.BLANK) return
-        PDPageContentStream(document, page).use { stream ->
-            stream.setStrokingColor(0.78f, 0.80f, 0.84f)
-            stream.setLineWidth(0.45f)
-            val spacing = 24f
-            when (model.kind) {
-                PageKind.GRID, PageKind.DOTS -> {
-                    var x = 24f
-                    while (x < model.widthPt) {
-                        var y = 24f
-                        while (y < model.heightPt) {
-                            if (model.kind == PageKind.GRID) stream.drawLine(x, y, x, y + 0.1f)
-                            else stream.addRect(x, y, 0.7f, 0.7f).also { stream.fill() }
-                            y += spacing
-                        }
-                        x += spacing
-                    }
-                }
-                else -> {
-                    var y = 48f
-                    while (y < model.heightPt) {
-                        stream.drawLine(28f, model.heightPt - y, model.widthPt - 24f, model.heightPt - y)
-                        y += spacing
-                    }
-                    if (model.kind == PageKind.CORNELL) stream.drawLine(model.widthPt * 0.68f, 32f, model.widthPt * 0.68f, model.heightPt - 32f)
-                    if (model.kind == PageKind.MUSIC) repeat(4) { staff ->
-                        repeat(5) { line ->
-                            val y = model.heightPt - 60f - staff * 96f - line * 8f
-                            stream.drawLine(30f, y, model.widthPt - 24f, y)
-                        }
-                    }
-                }
-            }
-            stream.stroke()
-        }
-    }
+
 }
 
 internal fun applyStrokeGraphicsState(

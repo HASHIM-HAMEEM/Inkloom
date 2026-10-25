@@ -57,21 +57,15 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.SearchHit
+import com.hashim.notepad.data.SearchResults
+import com.hashim.notepad.search.SearchFilter
+import com.hashim.notepad.search.SearchSource
+import com.hashim.notepad.search.SearchSourcePolicy
 import com.hashim.notepad.search.TextNormalizer
 import com.hashim.notepad.ui.icons.AppIcons
 import kotlinx.coroutines.delay
-
-/** Result filters. Each groups one or more `SearchHit.source` values. */
-private enum class SearchFilter(val label: String, val sources: Set<String>) {
-    All("All", emptySet()),
-    Handwriting("Handwriting", setOf("ink")),
-    Typed("Typed", setOf("text")),
-    Pdf("PDF", setOf("pdf", "pdf_annot")),
-    Names("Names", setOf("title", "filename")),
-    ;
-
-    fun accepts(hit: SearchHit) = this == All || hit.source in sources
-}
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.onStart
 
 /** Search across handwriting, typed text, PDF text layers and PDF annotations. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -91,15 +85,26 @@ fun SearchScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var resultQuery by remember { mutableStateOf("") }
+    var truncated by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(SearchFilter.All) }
-    LaunchedEffect(query) {
-        if (query.isBlank()) { hits = emptyList(); resultQuery = ""; searching = false; return@LaunchedEffect }
-        searching = true
-        delay(200)
-        hits = repo.search(query)
-        resultQuery = query
-        searching = false
+    LaunchedEffect(repo, query) {
+        if (query.isBlank()) {
+            hits = emptyList()
+            resultQuery = ""
+            truncated = false
+            searching = false
+            return@LaunchedEffect
+        }
+        repo.searchChanges().onStart { emit(Unit) }.collectLatest {
+            searching = true
+            delay(200)
+            val result = repo.searchResults(query)
+            hits = result.hits
+            truncated = result.truncated
+            resultQuery = query
+            searching = false
+        }
     }
     val shown = remember(hits, filter) { hits.filter(filter::accepts) }
     val groups = remember(shown) { shown.groupBy { it.notebookId }.values.toList() }
@@ -164,7 +169,11 @@ fun SearchScreen(
                 ) {
                     item(key = "summary") {
                         Text(
-                            "${shown.size} result${if (shown.size == 1) "" else "s"} in ${groups.size} notebook${if (groups.size == 1) "" else "s"}",
+                            if (truncated) {
+                                "Showing first ${SearchResults.MAX_DISPLAY_RESULTS} matches — more matches omitted"
+                            } else {
+                                "${shown.size} result${if (shown.size == 1) "" else "s"} in ${groups.size} notebook${if (groups.size == 1) "" else "s"}"
+                            },
                             style = MaterialTheme.typography.labelLarge, color = t.ink3,
                             modifier = Modifier.widthIn(max = if (wide) 704.dp else 760.dp).fillMaxWidth().padding(start = 4.dp),
                         )
@@ -295,21 +304,13 @@ internal fun highlight(text: String, query: String, style: SpanStyle): Annotated
 }
 
 private fun sourceIcon(source: String): ImageVector = when (source) {
-    "ink" -> AppIcons.PenLine
-    "text" -> AppIcons.Type
-    "pdf" -> AppIcons.FileText
-    "pdf_annot" -> AppIcons.StickyNote
-    "title" -> AppIcons.BookText
-    "filename" -> AppIcons.FileSearch
+    SearchSource.INK -> AppIcons.PenLine
+    SearchSource.TEXT -> AppIcons.Type
+    SearchSource.PDF, SearchSource.OCR -> AppIcons.FileText
+    SearchSource.PDF_ANNOT, SearchSource.PDF_MARK -> AppIcons.StickyNote
+    SearchSource.TITLE -> AppIcons.BookText
+    SearchSource.FILENAME -> AppIcons.FileSearch
     else -> AppIcons.Search
 }
 
-private fun sourceLabel(source: String) = when (source) {
-    "ink" -> "Handwriting"
-    "text" -> "Typed"
-    "pdf" -> "PDF text"
-    "pdf_annot" -> "PDF note"
-    "title" -> "Title"
-    "filename" -> "Filename"
-    else -> source
-}
+private fun sourceLabel(source: String) = SearchSourcePolicy.label(source)

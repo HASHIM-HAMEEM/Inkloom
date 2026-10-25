@@ -25,10 +25,38 @@ import com.hashim.notepad.data.InkHistoryCursor
 import com.hashim.notepad.data.InkHistoryRevision
 import com.hashim.notepad.data.InkHistoryStore
 import com.hashim.notepad.data.NotePadRepository
+import com.hashim.notepad.ink.StrokeStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
+
+/**
+ * Validate the immutable selected payload before the store's transaction can mutate anything.
+ * Native Ink decoding is deliberately off the main dispatcher; a malformed history row therefore
+ * produces a user-visible error while the current batch and checkpoint remain untouched.
+ */
+internal suspend fun restoreValidatedInkHistory(
+    store: InkHistoryStore,
+    pageId: String,
+    historyId: String,
+): InkHistoryRevision {
+    val selected = store.revision(pageId, historyId)
+        ?: throw IllegalArgumentException("That recovery version is no longer available.")
+    val decoded = try {
+        withContext(Dispatchers.Default) { StrokeStore.decode(selected.data) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        throw IllegalArgumentException("This recovery version is corrupted and was not restored.", failure)
+    }
+    if (decoded.size != selected.strokeCount) {
+        throw IllegalArgumentException("This recovery version is incomplete and was not restored.")
+    }
+    return store.restore(pageId, historyId)
+}
 
 /** Local and downloaded encrypted recovery versions; restoring queues the selected layer for sync. */
 @Composable
@@ -106,7 +134,7 @@ fun InkConflictHistorySheet(
                             error = null
                             scope.launch {
                                 try {
-                                    store.restore(pageId, revision.id)
+                                    restoreValidatedInkHistory(store, pageId, revision.id)
                                     onRestored()
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled

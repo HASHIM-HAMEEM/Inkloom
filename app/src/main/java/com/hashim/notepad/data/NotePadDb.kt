@@ -95,7 +95,7 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
             db.execSQL(AUDIO_MARKERS)
         }
         if (oldVersion < 14) {
-            db.execSQL(OCR_WORDS)
+            db.execSQL(OCR_WORDS_LEGACY)
             db.execSQL("create index if not exists ocr_words_page_idx on ocr_words(page_id, word_index)")
         }
         if (oldVersion < 16) installInkHistory(db)
@@ -103,10 +103,22 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
             db.execSQL("alter table assets add column audio_removed_at integer")
             db.execSQL("alter table assets add column audio_generation integer not null default 0")
         }
-        if (oldVersion < 18) {
+        if (oldVersion < 18 && tableHasColumn(db, "split_pairs", "deleted").not()) {
+            // Upgrades from before v12 create SPLIT_PAIRS with the current tombstone column.
             db.execSQL("alter table split_pairs add column deleted integer not null default 0")
         }
         if (oldVersion < 19) db.execSQL(RECOGNITION_REVISIONS)
+        if (oldVersion < 20) {
+            // Existing OCR rows have no trustworthy source provenance. Keep them for repair/export
+            // history, but leave the new identity nullable so consumers can exclude them explicitly.
+            if (tableHasColumn(db, "ocr_words", "source_sha").not()) db.execSQL("alter table ocr_words add column source_sha text")
+            if (tableHasColumn(db, "ocr_words", "pdf_page_index").not()) db.execSQL("alter table ocr_words add column pdf_page_index integer")
+            if (tableExists(db, "recognition")) {
+                if (tableHasColumn(db, "recognition", "source_sha").not()) db.execSQL("alter table recognition add column source_sha text")
+                if (tableHasColumn(db, "recognition", "pdf_page_index").not()) db.execSQL("alter table recognition add column pdf_page_index integer")
+            }
+            db.execSQL("create index if not exists ocr_words_source_idx on ocr_words(page_id, source_sha, pdf_page_index, word_index)")
+        }
     }
 
     companion object {
@@ -125,7 +137,16 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
             return removed
         }
 
-        const val VERSION = 19
+        private fun tableExists(db: SQLiteDatabase, table: String): Boolean =
+            db.rawQuery("select 1 from sqlite_master where type = 'table' and name = ?", arrayOf(table)).use { it.moveToFirst() }
+
+        private fun tableHasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
+            tableExists(db, table) && db.rawQuery("pragma table_info($table)", null).use { cursor ->
+                while (cursor.moveToNext()) if (cursor.getString(1) == column) return@use true
+                false
+            }
+
+        const val VERSION = 20
 
         /** Rows changed locally and not yet pushed. row_id is the page id for stroke_batches and recognition. */
         const val OUTBOX = "create table if not exists outbox (table_name text not null, row_id text not null, primary key (table_name, row_id))"
@@ -230,6 +251,18 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
               t_ms integer not null,
               kind text not null
             )"""
+        private const val OCR_WORDS_LEGACY = """create table if not exists ocr_words (
+              page_id text not null references pages(id) on delete cascade,
+              word_index integer not null,
+              text text not null,
+              left_pt real not null,
+              top_pt real not null,
+              right_pt real not null,
+              bottom_pt real not null,
+              confidence real not null,
+              primary key (page_id, word_index)
+            )"""
+
         private const val OCR_WORDS = """create table if not exists ocr_words (
               page_id text not null references pages(id) on delete cascade,
               word_index integer not null,
@@ -239,6 +272,8 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
               right_pt real not null,
               bottom_pt real not null,
               confidence real not null,
+              source_sha text,
+              pdf_page_index integer,
               primary key (page_id, word_index)
             )"""
 
@@ -349,13 +384,16 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
             $AUDIO_MARKERS;
             $OCR_WORDS;
             create index ocr_words_page_idx on ocr_words(page_id, word_index);
+            create index ocr_words_source_idx on ocr_words(page_id, source_sha, pdf_page_index, word_index);
             create table recognition (
               id text primary key,
               page_id text not null references pages(id) on delete cascade,
               source text not null,
               language text,
               text text not null,
-              updated_at integer not null
+              updated_at integer not null,
+              source_sha text,
+              pdf_page_index integer
             );
         """.trimIndent()
     }

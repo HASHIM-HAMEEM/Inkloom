@@ -51,6 +51,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.hashim.notepad.data.AudioRecording
 import com.hashim.notepad.ui.AppAlertDialog
@@ -64,6 +66,7 @@ import com.hashim.notepad.ui.ButtonKind
 import com.hashim.notepad.ui.ButtonSize
 import com.hashim.notepad.ui.FloatingPill
 import com.hashim.notepad.ui.PopoverCard
+import com.hashim.notepad.ui.rememberReducedMotion
 import com.hashim.notepad.ui.icons.AppIcons
 import com.hashim.notepad.data.InkTimestamp
 import com.hashim.notepad.data.NotePadRepository
@@ -150,12 +153,15 @@ internal fun AudioRecorderButton(
         }
     }
 
-    val pulse by rememberInfiniteTransition(label = "recording-pulse").animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "recording-pulse-alpha",
-    )
+    val reducedMotion = rememberReducedMotion()
+    val pulse = if (reducedMotion || active == null) 1f else {
+        rememberInfiniteTransition(label = "recording-pulse").animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "recording-pulse-alpha",
+        ).value
+    }
     AppIconButton(
         icon = if (active != null) AppIcons.Stop else AppIcons.Mic,
         contentDescription = if (active != null) "Stop audio recording" else "Record lecture audio",
@@ -292,15 +298,24 @@ internal fun AudioPlaybackBar(
     var playing by remember(recordingId) { mutableStateOf(false) }
     var speed by remember(recordingId) { mutableFloatStateOf(1f) }
     var segmentDurationsMs by remember(recordingId) { mutableStateOf(emptyList<Long>()) }
+    var playableSegmentIndices by remember(recordingId) { mutableStateOf(emptyList<Int>()) }
+    var playbackError by remember(recordingId) { mutableStateOf<String?>(null) }
 
     fun globalPositionOnMain(p: ExoPlayer): Long =
-        segmentDurationsMs.take(p.currentMediaItemIndex.coerceAtLeast(0)).sum() + p.currentPosition.coerceAtLeast(0)
+        playableSegmentIndices.getOrNull(p.currentMediaItemIndex)?.let { originalIndex ->
+            segmentDurationsMs.take(originalIndex).sum() + p.currentPosition.coerceAtLeast(0)
+        } ?: p.currentPosition.coerceAtLeast(0)
 
     fun seekGlobal(position: Long) {
         val p = exoPlayer ?: return
         scope.launch(mainDispatcher) {
             val segment = AudioTimeline.segmentAt(segmentDurationsMs, position) ?: return@launch
-            p.seekTo(segment.segmentIndex, segment.offsetMs)
+            val playableIndex = playableSegmentIndices.indexOf(segment.segmentIndex)
+            if (playableIndex < 0) {
+                playbackError = "This point is in a missing or corrupt audio segment. The timeline position was preserved."
+                return@launch
+            }
+            p.seekTo(playableIndex, segment.offsetMs)
         }
     }
 
@@ -316,10 +331,17 @@ internal fun AudioPlaybackBar(
             p.clearMediaItems()
         }
         val selected = recording ?: return@LaunchedEffect
-        val mediaFiles = selected.segments.mapNotNull { segment ->
+        val resolvedFiles = selected.segments.map { segment ->
             AudioSegmentFiles.resolve(context.filesDir, selected.id, segment)?.takeIf(File::isFile)
         }
-        segmentDurationsMs = withContext(Dispatchers.IO) { mediaFiles.map { readDuration(it) } }
+        val knownDurations = withContext(Dispatchers.IO) { resolvedFiles.map { it?.let(::readDuration) } }
+        val plan = AudioTimeline.playbackPlan(selected.segments, knownDurations, selected.durationMs)
+        val mediaFiles = resolvedFiles.mapIndexedNotNull { index, file -> file?.takeIf { plan[index].available } }
+        segmentDurationsMs = plan.map(AudioPlaybackSegment::durationMs)
+        playableSegmentIndices = plan.mapIndexedNotNull { index, item -> index.takeIf { item.available } }
+        playbackError = plan.filterNot(AudioPlaybackSegment::available).joinToString(", ") { it.name }
+            .takeIf(String::isNotBlank)
+            ?.let { "Unavailable audio segment(s): $it. Timeline links remain at their recorded positions." }
         val mediaItems = mediaFiles.map { MediaItem.fromUri(Uri.fromFile(it)) }
         withContext(mainDispatcher) {
             durationMs = segmentDurationsMs.sum().takeIf { it > 0 } ?: selected.durationMs
@@ -342,10 +364,18 @@ internal fun AudioPlaybackBar(
         val p = exoPlayer ?: return@LaunchedEffect
         val selected = recording ?: return@LaunchedEffect
         if (selected.active || selected.id != recordingId) return@LaunchedEffect
-        val mediaFiles = selected.segments.mapNotNull { segment ->
+        val resolvedFiles = selected.segments.map { segment ->
             AudioSegmentFiles.resolve(context.filesDir, selected.id, segment)?.takeIf(File::isFile)
         }
-        val durations = withContext(Dispatchers.IO) { mediaFiles.map { readDuration(it) } }
+        val knownDurations = withContext(Dispatchers.IO) { resolvedFiles.map { it?.let(::readDuration) } }
+        val plan = AudioTimeline.playbackPlan(selected.segments, knownDurations, selected.durationMs)
+        val mediaFiles = resolvedFiles.mapIndexedNotNull { index, file -> file?.takeIf { plan[index].available } }
+        val durations = plan.map(AudioPlaybackSegment::durationMs)
+        val playable = plan.mapIndexedNotNull { index, item -> index.takeIf { item.available } }
+        playableSegmentIndices = playable
+        playbackError = plan.filterNot(AudioPlaybackSegment::available).joinToString(", ") { it.name }
+            .takeIf(String::isNotBlank)
+            ?.let { "Unavailable audio segment(s): $it. Timeline links remain at their recorded positions." }
         val mediaItems = mediaFiles.map { MediaItem.fromUri(Uri.fromFile(it)) }
         withContext(mainDispatcher) {
             val position = globalPositionOnMain(p)
@@ -355,7 +385,7 @@ internal fun AudioPlaybackBar(
                 p.setMediaItems(mediaItems)
                 p.prepare()
                 AudioTimeline.segmentAt(durations, position)?.let { segment ->
-                    p.seekTo(segment.segmentIndex, segment.offsetMs)
+                    playable.indexOf(segment.segmentIndex).takeIf { it >= 0 }?.let { p.seekTo(it, segment.offsetMs) }
                 }
             }
         }

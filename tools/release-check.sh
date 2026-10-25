@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_FILE="$ROOT/app/build.gradle.kts"
 MANIFEST="$ROOT/app/src/main/AndroidManifest.xml"
-SLOT_GRADLE="${GRADLE_SLOT:-/home/ubuntu/notepad-redesign-v2/tools/gradle-slot.sh}"
+SLOT_GRADLE="${GRADLE_SLOT:-}"
 SKIP_BUILD="${SKIP_BUILD:-1}"
 REQUIRE_RELEASE_SIGNING="${REQUIRE_RELEASE_SIGNING:-0}"
 
@@ -13,7 +13,15 @@ pass() { echo "release-check: $*"; }
 
 [[ -f "$BUILD_FILE" ]] || fail "missing app/build.gradle.kts"
 [[ -f "$MANIFEST" ]] || fail "missing AndroidManifest.xml"
-[[ -x "$SLOT_GRADLE" ]] || fail "missing executable Gradle slot wrapper: $SLOT_GRADLE"
+command -v python3 >/dev/null || fail "python3 is required for release checks"
+if [[ "$SKIP_BUILD" != 1 ]]; then
+    if [[ -n "$SLOT_GRADLE" ]]; then
+        [[ -x "$SLOT_GRADLE" ]] || fail "configured GRADLE_SLOT is not executable: $SLOT_GRADLE"
+    else
+        [[ -x "$ROOT/gradlew" ]] || fail "missing executable repository Gradle wrapper"
+        command -v java >/dev/null || fail "Java is required for a build"
+    fi
+fi
 
 python3 - "$MANIFEST" "$ROOT/app/src/main/res/xml/backup_rules.xml" "$ROOT/app/src/main/res/xml/backup_rules_legacy.xml" <<'PY'
 import sys
@@ -67,7 +75,14 @@ else
 fi
 
 if [[ "$SKIP_BUILD" != 1 ]]; then
-    "$SLOT_GRADLE" "$ROOT" :app:assemblePreview :app:assembleReleaseTest :app:assembleNativeQa :app:assembleNativeQaAndroidTest :app:assembleRelease
+    # Do not generate a replacement debug/preview key or publish a QA APK as an update.
+    # Preview inspection is deliberately unsigned; owner release signing is independently gated.
+    build_args=(-I "$ROOT/tools/unsigned-inspection.init.gradle" :app:assemblePreview :app:assembleRelease)
+    if [[ -n "$SLOT_GRADLE" ]]; then
+        "$SLOT_GRADLE" "$ROOT" "${build_args[@]}"
+    else
+        (cd "$ROOT" && ./gradlew --console=plain "${build_args[@]}")
+    fi
 fi
 
 check_apk() {

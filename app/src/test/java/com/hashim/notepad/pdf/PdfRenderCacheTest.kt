@@ -10,6 +10,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 
 @RunWith(RobolectricTestRunner::class)
@@ -72,6 +74,58 @@ class PdfRenderCacheTest {
         assertNull(cache.getBestAtLeast("asset", 2, 1600))
         assertTrue(shouldReplacePdfBitmap(low, sharp))
         assertFalse(shouldReplacePdfBitmap(sharp, low))
+    }
+
+    @Test
+    fun changedSourceAndNativeRevisionCannotReuseWarmPixels() {
+        val cache = PdfBitmapCache(maxBytes = 16 * 1024 * 1024)
+        val old = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
+        val fresh = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
+        val oldKey = PdfBitmapKey("same-id", 0, 800, "old-sha", 1)
+        val freshKey = PdfBitmapKey("same-id", 0, 800, "new-sha", 1)
+        cache.put(oldKey, old)
+        cache.put(freshKey, fresh)
+
+        assertSame(old, cache.getBest("same-id", 0, 800, "old-sha", 1))
+        assertSame(fresh, cache.getBest("same-id", 0, 800, "new-sha", 1))
+        assertNull(cache.getBest("same-id", 0, 800, "old-sha", 2))
+        assertNull(cache.getBestAtLeast("same-id", 0, 800, "missing-sha", 1))
+    }
+
+    @Test
+    fun compositeSourceRevisionChangesWithoutDroppingOverlayIdentity() {
+        val old = PdfCompositeKey("page", 44L, 800, 0xFFFFFFFF.toInt(), 0, 17, "old-sha", 1)
+        val fresh = old.copy(sourceRevision = "new-sha")
+
+        assertFalse(old == fresh)
+        assertEquals(old.pageId, fresh.pageId)
+        assertEquals(old.pageUpdatedAt, fresh.pageUpdatedAt)
+        assertEquals(old.marksHash, fresh.marksHash)
+    }
+
+    @Test
+    fun olderInFlightCompletionCannotSatisfyNewSourceRequest() = runBlocking {
+        val registry = PdfRenderFlightRegistry()
+        val oldKey = PdfBitmapKey("same-id", 0, 800, "old-sha", 1)
+        val freshKey = PdfBitmapKey("same-id", 0, 800, "new-sha", 1)
+        val oldStarted = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val oldBitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
+        val freshBitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
+
+        val oldRequest = async {
+            registry.load(oldKey) {
+                oldStarted.complete(Unit)
+                releaseOld.await()
+                oldBitmap
+            }
+        }
+        oldStarted.await()
+        val newResult = registry.load(freshKey) { freshBitmap }
+        assertSame(freshBitmap, newResult)
+
+        releaseOld.complete(Unit)
+        assertSame(oldBitmap, oldRequest.await())
     }
 
     @Test

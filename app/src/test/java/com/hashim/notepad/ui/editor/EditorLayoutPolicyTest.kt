@@ -14,6 +14,13 @@ class EditorLayoutPolicyTest {
     }
 
     @Test
+    fun readOnlyHistoryNavigationSkipsCorruptInkButAllowsARealDirtyInkSnapshot() {
+        assertEquals(false, EditorLayoutPolicy.shouldFlushInkBeforeHistory(inkReadOnly = true, hasDirtyInk = false))
+        assertTrue(EditorLayoutPolicy.shouldFlushInkBeforeHistory(inkReadOnly = true, hasDirtyInk = true))
+        assertTrue(EditorLayoutPolicy.shouldFlushInkBeforeHistory(inkReadOnly = false, hasDirtyInk = false))
+    }
+
+    @Test
     fun floatingImageActionsNeverOverflowNarrowWindows() {
         listOf(280f, 320f, 360f, 411f, 840f).forEach { window ->
             val width = EditorLayoutPolicy.floatingBarWidthDp(window, 360f)

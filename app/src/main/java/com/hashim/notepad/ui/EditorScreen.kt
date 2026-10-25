@@ -115,6 +115,7 @@ import com.hashim.notepad.export.PdfExporter
 import com.hashim.notepad.ink.BrushSpec
 import com.hashim.notepad.ink.InkSurfaceView
 import com.hashim.notepad.ink.SelectionClipboard
+import com.hashim.notepad.ink.StrokeLinkIdentity
 import com.hashim.notepad.ink.InkTool
 import com.hashim.notepad.ink.PenType
 import com.hashim.notepad.ink.PointerSample
@@ -268,8 +269,6 @@ fun EditorScreen(
     onBack: () -> Unit,
     onNavigateToPage: (String) -> Unit,
     onOpenSideBySide: ((String, String) -> Unit)? = null,
-    /** Parent hook for InkConflictHistorySheet; kept optional until the conflicts track lands. */
-    onOpenVersionHistory: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val syncManager = remember(context) { SyncManager.get(context) }
@@ -437,6 +436,7 @@ fun EditorScreen(
     }
     var surfaceWidth by remember { mutableIntStateOf(0) }
     var loadedFor by remember { mutableStateOf<String?>(null) }
+    var inkReadOnly by remember(pageId) { mutableStateOf(false) }
     var dirtyStrokes by remember(pageId) { mutableStateOf<List<Stroke>?>(null) }
     var strokeAutosaveGeneration by remember(pageId) { mutableIntStateOf(0) }
     var strokeRecognitionRevision by remember(pageId) { mutableLongStateOf(0L) }
@@ -609,10 +609,15 @@ fun EditorScreen(
 
     suspend fun flushCurrentStrokesBeforeHistory(): Boolean {
         val currentPage = page ?: return false
-        val strokes = surface?.strokes() ?: dirtyStrokes
+        val hasDirtyInk = dirtyStrokes != null
+        val flushInk = EditorLayoutPolicy.shouldFlushInkBeforeHistory(inkReadOnly, hasDirtyInk)
+        // A failed decode leaves the persisted batch authoritative. Never ask a blank or
+        // unavailable surface for strokes in that state; typed text and images are still flushed
+        // below through the aggregate snapshot.
+        val strokes = if (flushInk) surface?.strokes() ?: dirtyStrokes else null
         val strokeGeneration = ++strokeAutosaveGeneration
         if (strokes != null) dirtyStrokes = strokes
-        val hasPendingSnapshot = strokes != null || dirtyPageImages != null || dirtyTextBlocks != null
+        val hasPendingSnapshot = (flushInk && strokes != null) || dirtyPageImages != null || dirtyTextBlocks != null
         if (hasPendingSnapshot) {
             enqueueEditorSnapshot(
                 targetPageId = currentPage.id,
@@ -795,19 +800,7 @@ fun EditorScreen(
         scope.launch(Dispatchers.IO) {
             val recording = repo.activeAudioRecording(notebookId) ?: return@launch
             val recordingElapsed = (System.currentTimeMillis() - recording.startedAt).coerceAtLeast(0)
-            val pauses = repo.audioMarkers(recording.id)
-                .filter { it.kind == "pause-start" || it.kind == "pause-end" }
-                .sortedBy { it.timeMs }
-                .let { markers ->
-                    val open = ArrayDeque<Long>()
-                    buildList {
-                        markers.forEach { marker ->
-                            if (marker.kind == "pause-start") open.addLast(marker.timeMs)
-                            else if (open.isNotEmpty()) add(AudioPause(open.removeLast(), marker.timeMs))
-                        }
-                        open.forEach { add(AudioPause(it)) }
-                    }
-                }
+            val pauses = AudioTimeline.pausesFromMarkers(repo.audioMarkers(recording.id))
             repo.addInkTimestamp(
                 recording.id,
                 pageId,
@@ -827,14 +820,37 @@ fun EditorScreen(
         s.setRevealPage(p.id)
         s.setPageGeometry(p.widthPt, p.heightPt, p.kind)
         s.setPageRotation(p.rotation)
-        val bytes = repo.loadStrokes(p.id)
-        val strokes = bytes?.let { b -> withContext(Dispatchers.Default) { runCatching { StrokeStore.decode(b) }.getOrElse { Log.e("NotePad", "decode", it); emptyList() } } } ?: emptyList()
-        audioObservedItemKeys.addAll(strokes.indices.map { "stroke:$it" })
+        // Never leave an old callback attached while loading a new persisted layer. A corrupt
+        // layer must not be converted into an empty editable page by the load path below.
         s.onStrokesChanged = null
+        val bytes = repo.loadStrokes(p.id)
+        val strokes = if (bytes == null) {
+            inkReadOnly = false
+            emptyList()
+        } else {
+            runCatching { withContext(Dispatchers.Default) { StrokeStore.decode(bytes) } }.getOrElse {
+                inkReadOnly = true
+                Log.e("NotePad", "Stored ink is corrupt for page ${p.id}; keeping it read-only", it)
+                Toast.makeText(context, "This page's ink is damaged. It was not replaced; recover it before editing.", Toast.LENGTH_LONG).show()
+                return@LaunchedEffect
+            }
+        }
+        inkReadOnly = false
+        audioObservedItemKeys.addAll(StrokeLinkIdentity.keys(strokes))
         s.setStrokes(strokes)
         var observedStrokeCount = strokes.size
         s.onStrokesChanged = { changed ->
             val immutableSnapshot = changed.toList()
+            val currentStrokeKeys = StrokeLinkIdentity.keys(immutableSnapshot).toSet()
+            val previouslyObservedStrokeKeys = audioObservedItemKeys.filter { it.startsWith("stroke:") }.toSet()
+            val removedStrokeKeys = audioObservedItemKeys
+                .filter { it.startsWith("stroke:") && it !in currentStrokeKeys }
+                .toSet()
+            if (removedStrokeKeys.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) { repo.invalidateStrokeAudioLinks(p.id, currentStrokeKeys) }
+            }
+            audioObservedItemKeys.removeAll { it.startsWith("stroke:") }
+            audioObservedItemKeys.addAll(currentStrokeKeys)
             dirtyStrokes = immutableSnapshot
             val revision = ++strokeRecognitionRevision
             strokeRecognitionRequest = automaticInkRecognition.submit(
@@ -847,11 +863,8 @@ fun EditorScreen(
             )
             enqueueEditorSnapshot(p.id, strokes = immutableSnapshot)
             if (changed.size > observedStrokeCount) {
-                (observedStrokeCount until changed.size).forEach { index ->
-                    if (audioObservedItemKeys.add("stroke:$index")) {
-                        recordAudioItem(p.id, "stroke", "stroke:$index")
-                    }
-                }
+                currentStrokeKeys.filter { it !in previouslyObservedStrokeKeys }
+                    .forEach { key -> recordAudioItem(p.id, "stroke", key) }
             }
             observedStrokeCount = changed.size
         }
@@ -902,13 +915,25 @@ fun EditorScreen(
         if (stroke.brush.family != StockBrushes.highlighter()) return@LaunchedEffect
         val assetId = currentPage.assetId ?: return@LaunchedEffect
         val asset = repo.asset(assetId) ?: return@LaunchedEffect
-        val ocrWords = repo.ocrWords(currentPage.id)
+        val pdfIndex = currentPage.pdfPageIndex ?: pages.indexOf(currentPage)
+        val ocrWords = repo.ocrWords(currentPage.id, asset.sha256, pdfIndex)
+        val manualRepairAccepted = com.hashim.notepad.pdf.FilePdfOcrManualRepairStore(context).isAccepted(
+            currentPage.id,
+            com.hashim.notepad.pdf.PdfOcrSourceToken(asset.id, asset.sha256, pdfIndex),
+            ocrWords,
+        )
         val created = withContext(PdfiumDispatcher.dispatcher) {
             PdfSourceCache.withSource(context, File(asset.localPath), com.hashim.notepad.pdf.PdfPasswordVault(context).read(asset.id), asset.sha256) { source ->
-                val pdfIndex = currentPage.pdfPageIndex ?: pages.indexOf(currentPage)
                 val text = com.hashim.notepad.pdf.loadPdfTextLayer(
-                    context, asset.id, pdfIndex, { ocrWords }, currentPage.heightPt, asset.sha256,
-                ) { source.textGeometry(pdfIndex) }
+                    context = context,
+                    assetId = asset.id,
+                    pageIndex = pdfIndex,
+                    loadOcrWords = { ocrWords },
+                    pageHeightPt = currentPage.heightPt,
+                    sourceRevision = asset.sha256,
+                    loadEmbeddedText = { source.textGeometry(pdfIndex) },
+                    manualRepairAccepted = manualRepairAccepted,
+                )
                 val toleranceX = maxOf(4f, stroke.brush.size * 2f)
                 val toleranceY = maxOf(10f, stroke.brush.size * 2f)
                 val points = (0 until stroke.inputs.size).map { index ->
@@ -998,7 +1023,6 @@ fun EditorScreen(
     var morePop by remember { mutableStateOf(false) }
     var moreToolsPopover by remember { mutableStateOf(false) }
     var showVersionHistorySheet by remember(pageId) { mutableStateOf(false) }
-    var showVersionHistoryHookNotice by remember { mutableStateOf(false) }
     fun addFavorite(toolType: InkTool, penType: PenType, settings: ToolBrushSettings) {
         if (favoritePresets.size >= 8) return
         val preset = FavoritePenPreset(toolType, penType, settings.color, settings.size, settings.opacity)
@@ -1010,7 +1034,7 @@ fun EditorScreen(
         writeFavoritePresets(preferences, favoritePresets)
     }
     val toolbarOverlayOpen = penPopover != null || highlighterPopover || tapePopover || colorPop || morePop ||
-        showPenButtonSettings || editingBlock != null || newBlockAt != null || showVersionHistoryHookNotice
+        showPenButtonSettings || editingBlock != null || newBlockAt != null
     LaunchedEffect(drawingActive, toolbarPinned, toolbarOverlayOpen) {
         if (toolbarPinned || toolbarOverlayOpen) {
             toolbarAutoHidden = false
@@ -1174,6 +1198,7 @@ fun EditorScreen(
     val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navigationBarHeight = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val t = NotePadTheme.tokens
+    val inkPageDescription = androidx.compose.ui.res.stringResource(com.hashim.notepad.R.string.accessibility_ink_page)
     val toolbarContentColor = t.ink
     val displayedRecentColors = (recentColors + listOf(0xFFFFFFFF.toInt(), 0xFF626262.toInt()))
         .distinct()
@@ -1198,7 +1223,12 @@ fun EditorScreen(
         val writingToolsVisible = EditorLayoutPolicy.drawingDockVisible(toolbarCollapsed, imageObjectEditMode)
         val narrowToolbar = maxWidth < 1024.dp
         val twoRowToolbar = !verticalToolbar && maxWidth < 720.dp
-        val horizontalToolbarHeight = if (twoRowToolbar) 104.dp else TOOL_PILL_HEIGHT
+        val compactToolsNeedWrap = twoRowToolbar && (maxWidth < 390.dp || LocalConfiguration.current.fontScale >= 1.15f)
+        val horizontalToolbarHeight = when {
+            compactToolsNeedWrap -> 152.dp
+            twoRowToolbar -> 104.dp
+            else -> TOOL_PILL_HEIGHT
+        }
         val toolbarWidth = when {
             verticalToolbar -> TOOL_PILL_HEIGHT
             compactToolbar -> (maxWidth - 24.dp).coerceAtLeast(0.dp)
@@ -1330,7 +1360,9 @@ fun EditorScreen(
         val toolbarShiftYPx = with(density) { toolbarShiftY.toPx() }
 
         if (!InkRuntime.surfaceEnabled) InkSurfacePlaceholder() else AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().semantics(mergeDescendants = true) {
+                contentDescription = inkPageDescription
+            },
             factory = { ctx ->
                 InkSurfaceView(ctx).also { v ->
                     v.onDrawingActiveChanged = { drawingActive = it }
@@ -1679,7 +1711,7 @@ fun EditorScreen(
                         Hairline(Modifier.padding(horizontal = 8.dp))
                     }
                 Row(
-                    Modifier.fillMaxWidth().height(TOOL_PILL_HEIGHT),
+                    Modifier.fillMaxWidth().height(if (compactToolsNeedWrap) 104.dp else TOOL_PILL_HEIGHT),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     EditorToolbarGrip(
@@ -1733,10 +1765,18 @@ fun EditorScreen(
                         PillDivider()
                     }
                     if (twoRowToolbar) {
-                        Row(
-                            Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()).clipToBounds(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) { shelfTools() }
+                        if (compactToolsNeedWrap) {
+                            FlowRow(
+                                Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.Start,
+                                verticalArrangement = Arrangement.Center,
+                            ) { shelfTools() }
+                        } else {
+                            Row(
+                                Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()).clipToBounds(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) { shelfTools() }
+                        }
                     } else if (narrowToolbar) {
                         // Tools and colours scroll; undo/redo stay pinned so they are never hidden off-screen.
                         Row(
@@ -1982,21 +2022,17 @@ fun EditorScreen(
                             morePop = false
                             page?.let { current -> scope.launch { repo.setPageBookmarked(current.id, !current.bookmarked) } }
                         }, icon = AppIcons.Bookmark)
-                        AppMenuItem("Version history", onClick = {
+                        AppMenuItem("Recover from history", onClick = {
                             morePop = false
-                            if (onOpenVersionHistory != null) {
-                                onOpenVersionHistory()
-                            } else {
-                                scope.launch {
-                                    if (flushCurrentStrokesBeforeHistory()) {
-                                        showVersionHistorySheet = true
-                                    } else {
-                                        Toast.makeText(
-                                            context,
-                                            "Save failed. Version history was not opened; your latest edits remain here.",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
+                            scope.launch {
+                                if (flushCurrentStrokesBeforeHistory()) {
+                                    showVersionHistorySheet = true
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Save failed. Version history was not opened; your latest edits remain here.",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
                                 }
                             }
                         }, icon = AppIcons.History)
@@ -2223,18 +2259,6 @@ fun EditorScreen(
             showVersionHistorySheet = false
             refreshAfterHistoryRestore()
         },
-    )
-
-    if (showVersionHistoryHookNotice) AppAlertDialog(
-        onDismissRequest = { showVersionHistoryHookNotice = false },
-        title = { Text("Version history") },
-        text = {
-            Text(
-                "Conflict history is not connected in this build yet. The parent can provide " +
-                    "onOpenVersionHistory to open InkConflictHistorySheet without changing editor state.",
-            )
-        },
-        confirmButton = { AppTextButton("Close", onClick = { showVersionHistoryHookNotice = false }) },
     )
 
     newBlockAt?.let { (x, y) ->

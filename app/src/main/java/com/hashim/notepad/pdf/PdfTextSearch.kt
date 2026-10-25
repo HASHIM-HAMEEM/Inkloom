@@ -224,19 +224,21 @@ suspend fun searchPdfText(
     password: String?,
     pages: List<Page>,
     query: String,
-    loadOcrWords: suspend (String) -> List<OcrWord> = { emptyList() },
+    loadOcrWords: suspend (String, Int) -> List<OcrWord> = { _, _ -> emptyList() },
     sourceRevision: String = "",
+    loadManualRepairAccepted: suspend (String, Int, List<OcrWord>) -> Boolean = { _, _, _ -> false },
     onHit: suspend (PdfTextSearchHit) -> Unit,
 ) = withContext(PdfiumDispatcher.dispatcher) {
     PdfSourceCache.withSource(context, file, password, sourceRevision) { source ->
         pages.forEachIndexed { pageNumber, page ->
             coroutineContext.ensureActive()
             val pdfIndex = page.pdfPageIndex ?: pageNumber
-            val ocrWords = loadOcrWords(page.id)
+            val ocrWords = loadOcrWords(page.id, pdfIndex)
             val embeddedLayer = PdfTextCache.getOrLoad(context, assetId, pdfIndex, sourceRevision) {
                 source.textGeometry(pdfIndex)
             }
-            val selectedLayer = preferOcrTextLayer(ocrWords, page.heightPt) { embeddedLayer }
+            val manualRepairAccepted = loadManualRepairAccepted(page.id, pdfIndex, ocrWords)
+            val selectedLayer = preferOcrTextLayer(ocrWords, page.heightPt, manualRepairAccepted) { embeddedLayer }
             val hits = findPdfTextHits(page.id, pdfIndex, selectedLayer, query)
             hits.forEach { hit ->
                 onHit(hit)
@@ -252,10 +254,11 @@ suspend fun loadPdfTextLayer(
     loadOcrWords: suspend () -> List<OcrWord>,
     pageHeightPt: Float? = null,
     sourceRevision: String = "",
+    manualRepairAccepted: Boolean = false,
     loadEmbeddedText: () -> PdfGeometryTextLayer,
 ): PdfGeometryTextLayer {
     val words = loadOcrWords()
-    return preferOcrTextLayer(words, pageHeightPt) {
+    return preferOcrTextLayer(words, pageHeightPt, manualRepairAccepted) {
         PdfTextCache.getOrLoad(context, assetId, pageIndex, sourceRevision, loadEmbeddedText)
     }
 }
@@ -263,9 +266,11 @@ suspend fun loadPdfTextLayer(
 internal fun preferOcrTextLayer(
     words: List<OcrWord>,
     pageHeightPt: Float? = null,
+    manualRepairAccepted: Boolean = false,
     loadEmbeddedText: () -> PdfGeometryTextLayer,
 ): PdfGeometryTextLayer {
     if (words.isEmpty()) return loadEmbeddedText()
+    if (manualRepairAccepted) return OcrGeometry.toTextLayer(words)
     val embedded = runCatching(loadEmbeddedText).getOrNull()
     return if (embedded != null && OcrMixedPage.isUsable(embedded)) {
         if (pageHeightPt != null && OcrMixedPage.needsRecognition(embedded, pageHeightPt)) {

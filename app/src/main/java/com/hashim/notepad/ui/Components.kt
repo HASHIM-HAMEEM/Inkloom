@@ -69,7 +69,7 @@ object Spec {
     val pillHeight = 48.dp
     val navPillHeight = 64.dp
     val toolCell = 40.dp
-    val hit = 44.dp
+    val hit = 48.dp
     val glyph = 20.dp
     val buttonRadius = 12.dp
     val cellRadius = 12.dp
@@ -91,7 +91,12 @@ fun Modifier.softShadow(shape: Shape, elevation: Dp = Spec.pillShadow): Modifier
 /** Press feedback shared by every tappable element: a quick spring to 0.97 scale. */
 fun Modifier.pressable(interaction: MutableInteractionSource, enabled: Boolean = true, pressedScale: Float = Motion.pressScale): Modifier = composed {
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed && enabled) pressedScale else 1f, Motion.snappy(), label = "pressScale")
+    val reducedMotion = rememberReducedMotion()
+    val scale by animateFloatAsState(
+        if (pressed && enabled && !reducedMotion) pressedScale else 1f,
+        if (reducedMotion) androidx.compose.animation.core.snap() else Motion.snappy(),
+        label = "pressScale",
+    )
     graphicsLayer { scaleX = scale; scaleY = scale }
 }
 
@@ -294,6 +299,7 @@ fun AppIconButton(
 ) {
     val t = NotePadTheme.tokens
     val interaction = remember { MutableInteractionSource() }
+    val hitSize = size.coerceAtLeast(Spec.minTouch)
     val pressed by interaction.collectIsPressedAsState()
     val bg by animateColorAsState(
         when {
@@ -307,7 +313,7 @@ fun AppIconButton(
     val fg = when { !enabled -> t.ink3.copy(alpha = 0.5f); tint != null -> tint; selected -> t.accentInk; else -> t.ink }
     Box(
         modifier
-            .size(size)
+            .size(hitSize)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
@@ -335,7 +341,7 @@ fun AppChip(
     val interaction = remember { MutableInteractionSource() }
     val container by animateColorAsState(if (selected) t.accentSoft else t.surface, tween(Motion.medium, easing = Motion.emphasized), label = "chipBg")
     val content by animateColorAsState(if (selected) t.accentInk else t.ink2, tween(Motion.medium, easing = Motion.emphasized), label = "chipFg")
-    val chipModifier = modifier.heightIn(min = 40.dp).semantics { this.selected = selected; role = Role.Tab }.pressable(interaction)
+    val chipModifier = modifier.heightIn(min = Spec.minTouch).semantics { this.selected = selected; role = Role.Tab }.pressable(interaction)
     val chipBorder = BorderStroke(1.dp, if (selected) t.accent.copy(alpha = 0.32f) else t.border)
     val body: @Composable () -> Unit = {
         Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -551,7 +557,7 @@ fun ColorSwatch(color: Color, selected: Boolean, onClick: () -> Unit, modifier: 
     val needsEdge = abs(color.luminance() - t.surface.luminance()) < 0.08f
     Box(
         modifier
-            .size(size + 10.dp)
+            .size((size + 10.dp).coerceAtLeast(Spec.minTouch))
             .clip(CircleShape)
             .border(2.dp, ring, CircleShape)
             .clickable(interaction, indication = null, role = Role.RadioButton, onClick = onClick)

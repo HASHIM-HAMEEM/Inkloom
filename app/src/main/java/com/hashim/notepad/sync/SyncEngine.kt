@@ -48,28 +48,126 @@ class SyncEngine(
     private val db: SQLiteDatabase get() = repo.helper.writableDatabase
     private val assetsDir = File(context.filesDir, "assets").apply { mkdirs() }
 
-    data class Result(val pushed: Int, val pulled: Int, val rejected: Int = 0)
+    data class Result(val pushed: Int, val pulled: Int, val rejected: Int = 0, val retainedConflicts: Int = 0)
+
+    private data class SyncFence(val auth: AuthFence, val keyDigest: ByteArray)
 
     @Volatile var rejectedRows: Int = 0
         private set
 
-    /** Returns how many rows the server refused with 403 (owned by another account); the others are uploaded. */
-    private fun pushIndividually(table: String, payload: JSONArray, token: String): Int {
-        var rejected = 0
-        for (i in 0 until payload.length()) {
-            try {
-                transport.json("POST", "/rest/v1/$table?on_conflict=id", token, JSONArray().put(payload.getJSONObject(i)).toString(),
-                    mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")).orThrow()
-            } catch (e: HttpException) {
-                if (e.code != 403) throw e
-                rejected++
-                Log.w(TAG, "server rejected $table row ${payload.getJSONObject(i).optString("id")} (403, owned by another account); dropping from outbox")
-            }
-        }
-        return rejected
-    }
+	fun pendingCount(): Int = db.rawQuery("select count(*) from outbox", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
-    fun pendingCount(): Int = db.rawQuery("select count(*) from outbox", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+	internal fun pendingConflicts(capturedUserId: String): List<SyncConvergence.Conflict> {
+		ensureConvergenceTables(capturedUserId)
+		return db.rawQuery(
+			"select table_name, row_id, remote_version, local_fingerprint, original_device from ${SyncConvergence.LOCAL_CONFLICTS} where user_id = ? and state = 'pending' order by created_at asc",
+			arrayOf(capturedUserId),
+		).use { c -> buildList {
+			while (c.moveToNext()) add(SyncConvergence.Conflict(c.getString(0), c.getString(1), if (c.isNull(2)) 0L else c.getLong(2), c.getString(3), c.getString(4)))
+		} }
+	}
+
+	internal fun keepLocal(table: String, rowId: String, viewedRemoteVersion: Long, viewedLocalFingerprint: String): SyncConvergence.ResolutionResult {
+		val token = auth.token()
+		val k = key() ?: throw SyncConvergence.ResolutionException("Unlock sync before resolving this conflict.")
+		val fence = SyncFence(auth.currentFence(), digest(k))
+		requireFence(fence)
+		ensureConvergenceTables(fence.auth.userId)
+		val conflict = conflictFor(fence.auth.userId, table, rowId)
+		checkResolutionInputs(conflict, viewedRemoteVersion, viewedLocalFingerprint, k)
+		val rows = rowsForOutbox(table, rowId)
+		if (rows.isEmpty()) throw SyncConvergence.ResolutionException("The local candidate is no longer available; reconnect the original account or clone its id before retrying.")
+		var committedVersion: Long? = null
+		for (localRow in rows) {
+			requireFence(fence)
+			val payload = encodeRow(table, localRow, fence.auth.userId, k, token)
+			val result = applyRpc(table, payload, viewedRemoteVersion, token)
+			if (!result.applied) {
+				result.row?.let { recordConflict(table, rowId, payload, it, result.serverVersion, fence.auth.userId, digest(k)) }
+				throw SyncConvergence.ResolutionException("Cloud changed while you were reviewing this item. Both versions remain retained; review it again.")
+			}
+			committedVersion = result.serverVersion ?: committedVersion
+		}
+		requireFence(fence)
+		db.beginTransaction()
+		try {
+			val stillSame = rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets") == viewedLocalFingerprint
+			committedVersion?.let { setServerVersion(table, rowId, it, fence.auth.userId) }
+			db.execSQL("update ${SyncConvergence.LOCAL_CONFLICTS} set state = 'resolved' where user_id = ? and table_name = ? and row_id = ? and state = 'pending'", arrayOf(fence.auth.userId, table, rowId))
+			if (stillSame) clearOutbox(table, rowId)
+			db.setTransactionSuccessful()
+		} finally { db.endTransaction() }
+		return SyncConvergence.ResolutionResult(true, if (rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets") == viewedLocalFingerprint) "Kept this device's version." else "Kept this version; a newer local edit remains queued.")
+	}
+
+	internal fun useCloud(table: String, rowId: String, viewedRemoteVersion: Long, viewedLocalFingerprint: String): SyncConvergence.ResolutionResult {
+		val token = auth.token()
+		val k = key() ?: throw SyncConvergence.ResolutionException("Unlock sync before resolving this conflict.")
+		val fence = SyncFence(auth.currentFence(), digest(k))
+		requireFence(fence)
+		ensureConvergenceTables(fence.auth.userId)
+		val conflict = conflictFor(fence.auth.userId, table, rowId)
+		checkResolutionInputs(conflict, viewedRemoteVersion, viewedLocalFingerprint, k)
+		val remote = JSONObject(conflict.remotePayload)
+		val ownership = if (table == "assets") ImportOwnership.acquire(context, remote.getString("id")) else null
+		try {
+			val prepared = try {
+				if (table == "assets") prepareAssetFile(remote, k, token) else null
+			} catch (e: HttpException) {
+				if (e.code == 403 || e.code == 404) throw SyncConvergence.ResolutionException("This cloud candidate is not accessible. Reconnect the original account or clone its id; no local data was discarded.")
+				throw e
+			}
+			requireFence(fence)
+			if (rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets") != viewedLocalFingerprint) {
+				throw SyncConvergence.ResolutionException("This item changed while it was open. Review the newer local candidate again.")
+			}
+			val result = applyRpc(table, remote, viewedRemoteVersion, token)
+			if (!result.applied || result.row == null) {
+				result.row?.let { recordConflict(table, rowId, null, it, result.serverVersion, fence.auth.userId, digest(k)) }
+				throw SyncConvergence.ResolutionException("Cloud changed while you were reviewing this item. Both versions remain retained; review it again.")
+			}
+			requireFence(fence)
+			db.beginTransaction()
+			try {
+				if (rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets") != viewedLocalFingerprint) {
+					throw SyncConvergence.ResolutionException("This item changed while it was open. Review the newer local candidate again.")
+				}
+				check(applyRemoteCaptured(table, result.row, k, token, prepared, fence.auth.userId, ignorePendingConflict = true)) {
+					"The retained cloud candidate could not be applied; it remains in conflict history."
+				}
+				result.serverVersion?.let { setServerVersion(table, rowId, it, fence.auth.userId) }
+				db.execSQL("update ${SyncConvergence.LOCAL_CONFLICTS} set state = 'resolved' where user_id = ? and table_name = ? and row_id = ? and state = 'pending'", arrayOf(fence.auth.userId, table, rowId))
+				clearOutbox(table, rowId)
+				db.setTransactionSuccessful()
+			} finally { db.endTransaction() }
+			return SyncConvergence.ResolutionResult(true, "Used the retained cloud version. The original local candidate remains in conflict history.")
+		} finally {
+			ownership?.close()
+		}
+	}
+
+	private data class StoredConflict(val remotePayload: String, val remoteVersion: Long, val localFingerprint: String, val keyDigest: String?)
+
+	private fun conflictFor(userId: String, table: String, rowId: String): StoredConflict {
+		return db.rawQuery("select remote_payload, remote_version, local_fingerprint, key_digest from ${SyncConvergence.LOCAL_CONFLICTS} where user_id = ? and table_name = ? and row_id = ? and state = 'pending'", arrayOf(userId, table, rowId)).use { c ->
+			if (!c.moveToFirst()) throw SyncConvergence.ResolutionException("This conflict is no longer pending.")
+			StoredConflict(c.getString(0), if (c.isNull(1)) 0L else c.getLong(1), c.getString(2), if (c.isNull(3)) null else c.getString(3))
+		}
+	}
+
+	private fun checkResolutionInputs(conflict: StoredConflict, viewedRemoteVersion: Long, viewedLocalFingerprint: String, k: ByteArray) {
+		if (conflict.remoteVersion != viewedRemoteVersion || conflict.localFingerprint != viewedLocalFingerprint) throw SyncConvergence.ResolutionException("This conflict changed while it was open. Refresh before choosing a version.")
+		if (conflict.keyDigest.isNullOrBlank() || conflict.keyDigest != hex(digest(k))) throw SyncConvergence.ResolutionException("Unlock with the same encryption passphrase used to review this conflict.")
+	}
+
+	private fun applyRpc(table: String, payload: JSONObject, expected: Long, token: String): SyncApplyResult {
+		return try {
+			SyncConvergence.parse(transport.json("POST", SyncConvergence.RPC, token, SyncConvergence.body(table, payload, expected), emptyMap()).orThrow().text)
+		} catch (e: HttpException) {
+			if (SyncConvergence.looksLikeMissingSchema(e)) throw SyncCompatibilityException("Sync is paused: the server needs migration 0012_sync_convergence before changes can be sent safely.", e)
+			throw e
+		}
+	}
 
     /** PDF assets materialised by this run's pull; their notebooks get background OCR on this device. */
     private val pulledPdfAssets = mutableSetOf<String>()
@@ -77,20 +175,25 @@ class SyncEngine(
     fun sync(): Result {
         rejectedRows = 0
         pulledPdfAssets.clear()
-        val session = auth.session.value ?: throw IllegalStateException("Not signed in")
+        auth.session.value ?: throw IllegalStateException("Not signed in")
         val k = key() ?: throw IllegalStateException("Encryption passphrase not set")
         val token = auth.token()
+        val fence = SyncFence(auth.currentFence(), digest(k))
+        requireFence(fence)
+        val session = auth.session.value ?: throw AccountTransitionException()
+		ensureConvergenceTables(fence.auth.userId)
+        verifyConvergenceServer(token, fence)
         // Audio segment files predate the sync outbox. Materialize deterministic asset manifests
         // before the parent recording rows are pushed; this keeps uploads outside SQLite transactions.
         ensureAudioAssets()
-        ensureOutboxForLocalOnlyTables()
+        ensureOutboxForLocalOnlyTables(session.userId, fence)
         // Push first: an older client may have overwritten the server row since this device last
         // synced. The server trigger records that losing ciphertext only when this device restores
         // its current version; pulling before this push could advance the watermark past recovery.
         var pushed = 0
         for (t in TABLES) {
             try {
-                pushed += push(t, token, session.userId, k)
+                pushed += push(t, token, session.userId, k, fence)
             } catch (e: HttpException) {
                 if (SyncSchemaFallback.shouldDeferTable(t, e.code, e.message.orEmpty())) {
                     Log.w(TAG, "server schema lacks $t; keeping queued changes for a later retry", e)
@@ -102,7 +205,7 @@ class SyncEngine(
         var pulled = 0
         for (t in TABLES) {
             try {
-                pulled += pull(t, token, session.userId, k)
+                pulled += pull(t, token, session.userId, k, fence)
             } catch (e: HttpException) {
                 if (SyncSchemaFallback.shouldDeferTable(t, e.code, e.message.orEmpty())) {
                     Log.w(TAG, "server schema lacks $t; skipping pull until migration is applied", e)
@@ -113,7 +216,7 @@ class SyncEngine(
         }
         queueOcrForPulledPdfs()
         try {
-            pulled += pullInkHistory(token, session.userId, k)
+            pulled += pullInkHistory(token, session.userId, k, fence)
         } catch (e: HttpException) {
             if (SyncSchemaFallback.shouldDeferTable("ink_history", e.code, e.message.orEmpty())) {
                 Log.w(TAG, "server schema lacks ink_history; skipping history recovery until migration is applied", e)
@@ -121,8 +224,9 @@ class SyncEngine(
                 throw e
             }
         }
+        requireFence(fence)
         repo.changed()
-        return Result(pushed, pulled, rejectedRows)
+        return Result(pushed, pulled, rejectedRows, rejectedRows)
     }
 
     /** OCR word boxes are device-local (derived from the PDF), so a PDF that arrives by sync is recognised here. */
@@ -144,27 +248,47 @@ class SyncEngine(
 
     // ---------------------------------------------------------------- pull
 
-    private fun pull(table: String, token: String, uid: String, k: ByteArray): Int {
-        var cursor = SyncCursorCodec.decode(meta("pull.$table"))
+    private fun pull(table: String, token: String, uid: String, k: ByteArray, fence: SyncFence): Int {
+        // This cursor is per invocation only. Never persist a client-clock lower bound: a server
+        // commit arriving after the previous run's final page must be visible on the next run.
+        var cursor: SyncVersionCursor? = null
         var total = 0
         while (true) {
-            val path = "/rest/v1/$table?select=*&user_id=eq.${queryComponent(uid)}&${SyncCursorCodec.postgrestWhere(cursor)}&order=updated_at.asc,id.asc&limit=$PAGE"
-            val rows = JSONArray(transport.json("GET", path, token, null, emptyMap()).orThrow().text)
+            requireFence(fence)
+            val boundary = SyncCursorCodec.postgrestVersionWhere(cursor).takeIf { it.isNotEmpty() }?.let { "&$it" }.orEmpty()
+            val path = "/rest/v1/$table?select=*&user_id=eq.${queryComponent(uid)}$boundary&order=sync_version.asc,id.asc&limit=$PAGE"
+            val rows = try {
+                JSONArray(transport.json("GET", path, token, null, emptyMap()).orThrow().text)
+            } catch (e: HttpException) {
+                if (SyncConvergence.looksLikeMissingSchema(e)) throw SyncCompatibilityException(
+                    "Sync is paused: the server needs migration 0012_sync_convergence before changes can be sent safely.", e,
+                )
+                throw e
+            }
+            requireFence(fence)
             if (rows.length() == 0) break
             for (i in 0 until rows.length()) {
                 val row = rows.getJSONObject(i)
-                val rowCursor = SyncCursor(row.optString("updated_at", SyncEngine.iso(System.currentTimeMillis())), remoteRowId(table, row))
+                val remoteVersion = row.optLong("sync_version", 0L).takeIf { it > 0L }
+                    ?: throw SyncCompatibilityException("Sync is paused: server rows do not expose sync_version; apply migration 0012_sync_convergence.")
+                val rowCursor = SyncVersionCursor(remoteVersion, remoteRowId(table, row))
+				if (serverVersion(table, remoteRowId(table, row), fence.auth.userId) == remoteVersion) {
+                    cursor = rowCursor
+                    continue
+                }
                 // Network work happens before the transaction: holding SQLite's write lock during a
                 // multi-megabyte download stalled every local save (and the UI waiting on it) until finished.
                 val ownership = if (table == "assets") ImportOwnership.acquire(context, row.getString("id")) else null
                 try {
                     val preparedAsset = if (table == "assets") prepareAssetFile(row, k, token) else null
+                    requireFence(fence)
                     // A row and its acknowledgement are one transaction. If decoding/applying throws,
                     // neither the row nor its cursor is committed, so a later run retries this row.
                     db.beginTransaction()
                     try {
-                        if (applyRemote(table, row, k, token, preparedAsset)) total++
-                        setMeta("pull.$table", SyncCursorCodec.encode(rowCursor))
+                        requireFence(fence)
+						if (applyRemoteCaptured(table, row, k, token, preparedAsset, fence.auth.userId)) total++
+						setServerVersion(table, remoteRowId(table, row), remoteVersion, fence.auth.userId)
                         db.setTransactionSuccessful()
                     } finally {
                         db.endTransaction()
@@ -174,6 +298,7 @@ class SyncEngine(
                     // and pull cursor are durable. The DB lock is already closed here.
                     ownership?.close()
                 }
+                requireFence(fence)
                 cursor = rowCursor
             }
             if (rows.length() < PAGE) break
@@ -181,17 +306,23 @@ class SyncEngine(
         return total
     }
 
+    /** Compatibility entry point retained for existing isolated source fixtures. */
+    private fun pull(table: String, token: String, uid: String, k: ByteArray): Int =
+        pull(table, token, uid, k, SyncFence(auth.currentFence(), digest(k)))
+
     /** Enumerate immutable IDs, not a permanent timestamp watermark: late commits cannot be skipped.
      * Ciphertext is downloaded only for IDs missing locally; completed versions are never re-downloaded.
      */
-    private fun pullInkHistory(token: String, uid: String, k: ByteArray): Int {
+    private fun pullInkHistory(token: String, uid: String, k: ByteArray, fence: SyncFence): Int {
         var cursor: InkHistoryServerCursor? = null
         var total = 0
         while (true) {
+            requireFence(fence)
             val after = cursor?.let {
                 "&or=(captured_at.gt.${queryComponent(it.capturedAt)},and(captured_at.eq.${queryComponent(it.capturedAt)},id.gt.${queryComponent(it.id)}))"
             } ?: ""
             val metadata = JSONArray(transport.json("GET", "/rest/v1/ink_history?select=id,captured_at&user_id=eq.${queryComponent(uid)}$after&order=captured_at.asc,id.asc&limit=$PAGE", token, null, emptyMap()).orThrow().text)
+            requireFence(fence)
             if (metadata.length() == 0) break
             val ids = List(metadata.length()) { metadata.getJSONObject(it).getString("id") }
             val existing = db.rawQuery("select id from ink_history where id in (${ids.joinToString(",") { "?" }})", ids.toTypedArray()).use { c ->
@@ -201,15 +332,18 @@ class SyncEngine(
                 val path = "/rest/v1/ink_history?select=id,page_id,layer,revision,stroke_count,data_enc,source_updated_at,captured_at,source" +
                     "&user_id=eq.${queryComponent(uid)}&id=in.(${batch.joinToString(",") { queryComponent(it) }})&order=captured_at.asc,id.asc&limit=20"
                 val rows = JSONArray(transport.json("GET", path, token, null, emptyMap()).orThrow().text)
+                requireFence(fence)
                 for (i in 0 until rows.length()) {
                     val row = rows.getJSONObject(i)
                     val data = Crypto.decrypt(k, unhex(row.getString("data_enc")))
                     db.beginTransaction()
                     try {
+                        requireFence(fence)
                         InkHistoryStore.recordRemote(db, row.getString("id"), row.getString("page_id"), row.getInt("layer"), row.getInt("revision"), row.getInt("stroke_count"), data,
                             ms(row.getString("source_updated_at")), ms(row.getString("captured_at")), row.optString("source", "server-overwrite"))
                         db.setTransactionSuccessful()
                     } finally { db.endTransaction() }
+                    requireFence(fence)
                     total++
                 }
             }
@@ -240,10 +374,24 @@ class SyncEngine(
     }
 
     /** Returns true when the remote row replaced local state. */
-    @androidx.annotation.VisibleForTesting
-    internal fun applyRemote(table: String, r: JSONObject, k: ByteArray, token: String, preparedAsset: File? = null): Boolean {
-        // OCR word boxes are derived and device-local; never query or write them through sync.
-        if (table == "ocr_words") return false
+	@androidx.annotation.VisibleForTesting
+	internal fun applyRemote(table: String, r: JSONObject, k: ByteArray, token: String, preparedAsset: File? = null): Boolean {
+		// Kept for old source fixtures only. Production pulls call applyRemoteCaptured with the
+		// immutable user id captured before transport starts.
+		return applyRemoteCaptured(table, r, k, token, preparedAsset, auth.session.value?.userId)
+	}
+
+	private fun applyRemoteCaptured(
+		table: String,
+		r: JSONObject,
+		k: ByteArray,
+		token: String,
+		preparedAsset: File? = null,
+		capturedUserId: String?,
+		ignorePendingConflict: Boolean = false,
+	): Boolean {
+		// OCR word boxes are derived and device-local; never query or write them through sync.
+		if (table == "ocr_words") return false
         val id = remoteRowId(table, r)
         val remoteUpdated = ms(r.optString("updated_at", SyncEngine.iso(System.currentTimeMillis())))
         val localKey = when (table) {
@@ -251,6 +399,12 @@ class SyncEngine(
             "ink_timestamps" -> childRowId(table, r)
             else -> id
         }
+        // A conditional push may have discovered a newer cloud row. Keep the local queued bytes
+        // and the remote JSON side by side instead of allowing clock skew to choose a winner.
+		if (!ignorePendingConflict && hasPendingOutbox(table, localKey)) {
+			recordConflict(table, localKey, null, r, serverVersion = r.optLong("sync_version").takeIf { it > 0L }, capturedUserId, digest(k))
+			return false
+		}
         if (table == "assets") {
             // A DB row alone is not a downloaded asset. A missing/truncated file must be repaired.
             val localFile = localAssetPath(id)?.let(::File)
@@ -273,7 +427,10 @@ class SyncEngine(
             table == "assets" || table == "ink_timestamps" || table == "audio_markers" -> null
             else -> db.rawQuery("select updated_at from $table where id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.getLong(0) else null }
         }
-        if (localUpdated != null && localUpdated > remoteUpdated) return false // local is newer; the push will win
+		// The old protocol had no server ordering and needed this compatibility guard. A verified
+		// sync_version is authoritative even when its client updated_at is older due to clock skew.
+		val remoteVersion = r.optLong("sync_version", 0L).takeIf { it > 0L }
+		if (remoteVersion == null && localUpdated != null && localUpdated > remoteUpdated) return false
         if (localUpdated != null && localUpdated == remoteUpdated) {
             if (table == "stroke_batches") {
                 val remoteData = bytes(r, "data_enc")?.let { Crypto.decrypt(k, it) } ?: return false
@@ -285,7 +442,7 @@ class SyncEngine(
                     return false
                 }
             }
-            clearOutbox(table, localKey); return false
+			clearOutbox(table, localKey); return false
         }
         val cv = ContentValues()
         when (table) {
@@ -554,78 +711,60 @@ class SyncEngine(
 
     // ---------------------------------------------------------------- push
 
-    private fun push(table: String, token: String, uid: String, k: ByteArray): Int {
+    private fun push(table: String, token: String, uid: String, k: ByteArray, fence: SyncFence): Int {
         val ids = db.rawQuery("select row_id from outbox where table_name = ?", arrayOf(table)).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
         if (ids.isEmpty()) return 0
         var pushed = 0
-        for (chunk in ids.chunked(50)) {
-            val payload = JSONArray()
-            val deleteRecognitionFor = ArrayList<String>()
-            val snapshots = mutableMapOf<String, String>()
-            for (rowId in chunk) {
-                if (table == "recognition") deleteRecognitionFor.add(rowId)
-                val queuedRows = rowsForOutbox(table, rowId)
-                snapshots[rowId] = rowFingerprint(queuedRows, ignoreStorageKey = table == "assets")
-                queuedRows.forEach { payload.put(encodeRow(table, it, uid, k, token)) }
+        for (rowId in ids) {
+            requireFence(fence)
+			if (hasPendingConflict(table, rowId, fence.auth.userId)) {
+                Log.w(TAG, "skipping unresolved $table conflict $rowId; local and remote versions remain retained")
+                continue
             }
-            for (pageId in deleteRecognitionFor) transport.json("DELETE", "/rest/v1/recognition?page_id=eq.$pageId&user_id=eq.$uid", token, null, emptyMap()).orThrow()
-            val missingColumns = linkedSetOf<String>()
-            if (payload.length() > 0) {
-                var compatiblePayload = payload
-                while (true) {
-                    try {
-                        transport.json("POST", "/rest/v1/$table?on_conflict=id", token, compatiblePayload.toString(),
-                            mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")).orThrow()
-                        break
-                    } catch (e: HttpException) {
-                        if (e.code == 403) {
-                            // Row-level security: at least one row id already exists on the server under another account
-                            // (this device synced a different account before). Push the rest one by one and drop the
-                            // rejected rows from the outbox instead of blocking every future sync pass.
-                            rejectedRows += pushIndividually(table, compatiblePayload, token)
-                            break
+            val queuedRows = rowsForOutbox(table, rowId)
+            if (queuedRows.isEmpty()) continue
+            val snapshot = rowFingerprint(queuedRows, ignoreStorageKey = table == "assets")
+            for (localRow in queuedRows) {
+                val payload = encodeRow(table, localRow, uid, k, token)
+				val expected = serverVersion(table, payload.optString("id").takeIf { it.isNotBlank() } ?: rowId, fence.auth.userId)
+                val result = try {
+                    SyncConvergence.parse(
+                        transport.json("POST", SyncConvergence.RPC, token, SyncConvergence.body(table, payload, expected), emptyMap()).orThrow().text,
+                    )
+                } catch (e: HttpException) {
+                    if (SyncConvergence.looksLikeMissingSchema(e)) throw SyncCompatibilityException(
+                        "Sync is paused: the server needs migration 0012_sync_convergence before changes can be sent safely.", e,
+                    )
+                    throw e
+                }
+                requireFence(fence)
+                if (result.applied) {
+					result.serverVersion?.let { setServerVersion(table, payload.optString("id").takeIf { it.isNotBlank() } ?: rowId, it, fence.auth.userId) }
+                    if (table == "recordings") {
+                        val idsJson = JSONArray(Crypto.decryptText(k, unhex(payload.getString("asset_ids_enc"))))
+                        val assetIds = List(idsJson.length()) { idsJson.getString(it) }
+                        if (assetIds.isNotEmpty()) {
+                            val registered = com.hashim.notepad.audio.AudioHousekeepingSync.registerManifest(
+                                uid, token, payload.getString("id"), assetIds, payload.optBoolean("deleted"),
+                                payload.optBoolean("active"), ms(payload.getString("updated_at")),
+                            )
+                            if (!registered.registered) throw IllegalStateException(registered.reason ?: "Audio manifest registration stayed pending")
                         }
-                        val newlyMissing = SyncSchemaFallback.missingColumns(table, e.code, e.message.orEmpty(), missingColumns)
-                        if (newlyMissing.isEmpty()) throw e
-                        missingColumns += newlyMissing
-                        compatiblePayload = JSONArray()
-                        for (i in 0 until payload.length()) {
-                            compatiblePayload.put(JSONObject(payload.getJSONObject(i).toString()).also { row ->
-                                missingColumns.forEach { row.remove(it) }
-                            })
-                        }
                     }
-                }
-                if (missingColumns.isNotEmpty()) {
-                    Log.w(TAG, "server lacks optional columns on $table (${missingColumns.joinToString()}); pushed compatible rows and kept them queued")
+                    pushed++
+                } else if (result.conflict) {
+                    rejectedRows++
+					recordConflict(table, rowId, payload, result.row, result.serverVersion, fence.auth.userId, digest(k))
+                    Log.w(TAG, "retained stale $table row $rowId; cloud version remains intact and conflict is pending")
+                } else {
+                    throw IllegalStateException("sync_apply_row returned neither applied nor conflict for $table/$rowId")
                 }
             }
-            if (table == "recordings" && missingColumns.isEmpty()) {
-                for (index in 0 until payload.length()) {
-                    val row = payload.getJSONObject(index)
-                    val idsJson = JSONArray(Crypto.decryptText(k, unhex(row.getString("asset_ids_enc"))))
-                    val assetIds = List(idsJson.length()) { idsJson.getString(it) }
-                    if (assetIds.isNotEmpty()) {
-                        val registered = com.hashim.notepad.audio.AudioHousekeepingSync.registerManifest(
-                            uid, token, row.getString("id"), assetIds, row.optBoolean("deleted"),
-                            row.optBoolean("active"), ms(row.getString("updated_at")),
-                        )
-                        if (!registered.registered) throw IllegalStateException(registered.reason ?: "Audio manifest registration stayed pending")
-                    }
-                }
+            // A local mutation committed while the RPC was in flight remains queued. A conflict
+            // also remains queued so no version is silently discarded.
+			if (!hasPendingConflict(table, rowId, fence.auth.userId) && rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets") == snapshot) {
+                clearOutbox(table, rowId)
             }
-            db.beginTransaction()
-            try {
-                if (missingColumns.isEmpty()) {
-                    for (rowId in chunk) {
-                        // A save/delete committed while POST was in flight must remain queued. SQLite
-                        // serializes this check with the acknowledgement transaction.
-                        if (rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets") == snapshots[rowId]) clearOutbox(table, rowId)
-                    }
-                }
-                db.setTransactionSuccessful()
-            } finally { db.endTransaction() }
-            pushed += payload.length()
         }
         return pushed
     }
@@ -645,6 +784,12 @@ class SyncEngine(
             ).use { c -> buildList { while (c.moveToNext()) add(c.toMap()) } }
         } ?: emptyList()
         else -> rows(table, "id = ?", rowId)
+    }
+
+    private fun outboxRowId(table: String, row: JSONObject): String = when (table) {
+        "stroke_batches", "recognition" -> row.optString("page_id")
+        "ink_timestamps" -> inkRowId(row.optString("recording_id"), row.optString("page_id"), row.optString("item_kind"), row.optString("item_key"))
+        else -> row.optString("id")
     }
 
     private fun rowFingerprint(rows: List<Map<String, Any?>>, ignoreStorageKey: Boolean = false): String = rows
@@ -810,20 +955,118 @@ class SyncEngine(
         List(a.length()) { i -> UUID.nameUUIDFromBytes("notepad-audio:$recordingId:$i".toByteArray()).toString() }
     }.getOrDefault(emptyList())
 
-    private fun ensureOutboxForLocalOnlyTables() {
-        db.execSQL("insert or ignore into outbox(table_name, row_id) select 'recordings', id from recordings")
-        db.execSQL("insert or ignore into outbox(table_name, row_id) select 'audio_markers', id from audio_markers")
-        db.execSQL("insert or ignore into outbox(table_name, row_id) select 'split_pairs', id from split_pairs")
-        // Older clients queued the four-part local key, while remote rows and pull acknowledgements
-        // use the five-part id with the "ink" namespace. Normalize both before adding current rows.
-        db.query("ink_timestamps", arrayOf("recording_id", "page_id", "item_kind", "item_key"), null, null, null, null, null).use { c ->
-            while (c.moveToNext()) {
-                val legacy = listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)).joinToString(":")
-                val canonical = inkRowId(c.getString(0), c.getString(1), c.getString(2), c.getString(3))
-                db.execSQL("insert or ignore into outbox(table_name, row_id) values ('ink_timestamps', ?)", arrayOf(canonical))
-                db.delete("outbox", "table_name = ? and row_id = ?", arrayOf("ink_timestamps", legacy))
-            }
+	/** Additive owner-scoped tables. The old ownerless tables, when present, remain quarantined. */
+	private fun ensureConvergenceTables(capturedUserId: String) {
+		require(capturedUserId.isNotBlank()) { "A captured account is required for convergence state" }
+		db.execSQL("create table if not exists ${SyncConvergence.LOCAL_VERSIONS} (user_id text not null, table_name text not null, row_id text not null, server_version integer not null, primary key(user_id, table_name, row_id))")
+		db.execSQL("create table if not exists ${SyncConvergence.LOCAL_CONFLICTS} (user_id text not null, table_name text not null, row_id text not null, local_payload text, remote_payload text not null, remote_version integer, created_at integer not null, state text not null default 'pending', local_fingerprint text not null default '', key_digest text, original_device text not null default 'this device', primary key(user_id, table_name, row_id))")
+		db.execSQL("create table if not exists ${SyncConvergence.CONFLICT_ARCHIVE} (archive_id integer primary key autoincrement, user_id text not null, table_name text not null, row_id text not null, candidate_kind text not null, payload text not null, remote_version integer, archived_at integer not null)")
+		db.execSQL("create index if not exists sync_conflicts_v2_pending_idx on ${SyncConvergence.LOCAL_CONFLICTS}(user_id, state, created_at)")
+		db.execSQL("create index if not exists sync_conflict_candidates_v2_row_idx on ${SyncConvergence.CONFLICT_ARCHIVE}(user_id, table_name, row_id, archived_at)")
+		// Never infer ownership from whichever account happens to sign in first. Old tables
+		// are left intact for explicit recovery; no rows are copied to the current account.
+		// Remove only views produced by unreleased development builds, never legacy tables.
+		for (legacy in listOf("sync_versions", "sync_conflicts")) {
+			val isView = db.rawQuery("select 1 from sqlite_master where type = 'view' and name = ?", arrayOf(legacy)).use { it.moveToFirst() }
+			if (isView) db.execSQL("drop view $legacy")
+		}
+	}
+
+    private fun verifyConvergenceServer(token: String, fence: SyncFence) {
+        val response = try {
+            transport.json("POST", "/rest/v1/rpc/sync_capabilities", token, "{}", emptyMap()).orThrow()
+        } catch (e: HttpException) {
+            if (SyncConvergence.looksLikeMissingSchema(e)) throw SyncCompatibilityException(
+                "Sync is paused: the server needs migration 0012_sync_convergence before changes can be sent safely.", e,
+            )
+            throw e
         }
+        requireFence(fence)
+        val rows = JSONArray(response.text)
+        val version = rows.optJSONObject(0)?.optString("schema_version")
+        if (version != SyncConvergence.SCHEMA_VERSION) {
+            throw SyncCompatibilityException("Sync is paused: server convergence capability is missing or incompatible; apply migration 0012_sync_convergence.")
+        }
+    }
+
+	private fun serverVersion(table: String, rowId: String, userId: String): Long? {
+		if (rowId.isBlank()) return null
+		return db.rawQuery(
+			"select server_version from ${SyncConvergence.LOCAL_VERSIONS} where user_id = ? and table_name = ? and row_id = ?",
+			arrayOf(userId, table, rowId),
+		).use { if (it.moveToFirst()) it.getLong(0) else null }
+	}
+
+	private fun setServerVersion(table: String, rowId: String, version: Long, userId: String) {
+		if (rowId.isBlank() || version <= 0L) return
+		db.execSQL(
+			"insert or replace into ${SyncConvergence.LOCAL_VERSIONS}(user_id, table_name, row_id, server_version) values (?, ?, ?, ?)",
+			arrayOf<Any>(userId, table, rowId, version),
+		)
+	}
+
+    private fun hasPendingOutbox(table: String, rowId: String): Boolean =
+        db.rawQuery("select 1 from outbox where table_name = ? and row_id = ?", arrayOf(table, rowId)).use { it.moveToFirst() }
+
+	private fun hasPendingConflict(table: String, rowId: String, userId: String): Boolean =
+		db.rawQuery("select 1 from ${SyncConvergence.LOCAL_CONFLICTS} where user_id = ? and table_name = ? and row_id = ? and state = 'pending'", arrayOf(userId, table, rowId)).use { it.moveToFirst() }
+
+	private fun recordConflict(table: String, rowId: String, local: JSONObject?, remote: JSONObject?, serverVersion: Long?, capturedUserId: String?, keyDigest: ByteArray? = null) {
+		if (remote == null || rowId.isBlank() || capturedUserId.isNullOrBlank()) return
+		val localFingerprint = rowFingerprint(rowsForOutbox(table, rowId), ignoreStorageKey = table == "assets")
+		db.rawQuery("select local_payload, remote_payload, remote_version from ${SyncConvergence.LOCAL_CONFLICTS} where user_id = ? and table_name = ? and row_id = ?", arrayOf(capturedUserId, table, rowId)).use { c ->
+			if (c.moveToFirst()) {
+				if (!c.isNull(0)) archiveConflictCandidate(capturedUserId, table, rowId, "local", c.getString(0), null)
+				archiveConflictCandidate(capturedUserId, table, rowId, "remote", c.getString(1), if (c.isNull(2)) null else c.getLong(2))
+			}
+		}
+		local?.let { archiveConflictCandidate(capturedUserId, table, rowId, "local", it.toString(), null) }
+		archiveConflictCandidate(capturedUserId, table, rowId, "remote", remote.toString(), serverVersion)
+		db.execSQL(
+			"insert or replace into ${SyncConvergence.LOCAL_CONFLICTS}(user_id, table_name, row_id, local_payload, remote_payload, remote_version, created_at, state, local_fingerprint, key_digest) values (?, ?, ?, coalesce((select local_payload from ${SyncConvergence.LOCAL_CONFLICTS} where user_id = ? and table_name = ? and row_id = ?), ?), ?, ?, ?, 'pending', ?, ?)",
+			arrayOf<Any?>(capturedUserId, table, rowId, capturedUserId, table, rowId, local?.toString(), remote.toString(), serverVersion, System.currentTimeMillis(), localFingerprint, keyDigest?.let(::hex)),
+		)
+	}
+
+	private fun archiveConflictCandidate(userId: String, table: String, rowId: String, kind: String, payload: String, version: Long?) {
+		db.execSQL("insert into ${SyncConvergence.CONFLICT_ARCHIVE}(user_id, table_name, row_id, candidate_kind, payload, remote_version, archived_at) values (?, ?, ?, ?, ?, ?, ?)", arrayOf<Any?>(userId, table, rowId, kind, payload, version, System.currentTimeMillis()))
+	}
+
+    private fun ensureOutboxForLocalOnlyTables(uid: String, fence: SyncFence) {
+        // Deliberate compatibility backfill for rows created before change-based queueing.
+        // Normal repository mutations already mark only the changed row.
+        val marker = "outbox.compatibility.v1:$uid"
+        if (meta(marker) == "done") return
+        requireFence(fence)
+        db.beginTransaction()
+        try {
+            if (meta(marker) == "done") {
+                db.setTransactionSuccessful()
+                return
+            }
+            db.execSQL("insert or ignore into outbox(table_name, row_id) select 'recordings', id from recordings")
+            db.execSQL("insert or ignore into outbox(table_name, row_id) select 'audio_markers', id from audio_markers")
+            db.execSQL("insert or ignore into outbox(table_name, row_id) select 'split_pairs', id from split_pairs")
+            // Older clients queued the four-part local key; normalize it once to the remote key.
+            db.query("ink_timestamps", arrayOf("recording_id", "page_id", "item_kind", "item_key"), null, null, null, null, null).use { c ->
+                while (c.moveToNext()) {
+                    val legacy = listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)).joinToString(":")
+                    val canonical = inkRowId(c.getString(0), c.getString(1), c.getString(2), c.getString(3))
+                    db.execSQL("insert or ignore into outbox(table_name, row_id) values ('ink_timestamps', ?)", arrayOf(canonical))
+                    db.delete("outbox", "table_name = ? and row_id = ?", arrayOf("ink_timestamps", legacy))
+                }
+            }
+            setMeta(marker, "done")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    private fun digest(value: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(value)
+
+    private fun requireFence(fence: SyncFence) {
+        auth.requireCurrent(fence.auth)
+        val currentKey = key() ?: throw AccountTransitionException("Encryption key changed while sync was running")
+        if (!MessageDigest.isEqual(fence.keyDigest, digest(currentKey))) throw AccountTransitionException()
     }
 
     @androidx.annotation.VisibleForTesting
@@ -861,7 +1104,16 @@ class SyncEngine(
     fun meta(key: String): String? = db.rawQuery("select value from sync_meta where key = ?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else null }
     fun setMeta(key: String, value: String) { db.execSQL("insert or replace into sync_meta(key, value) values (?, ?)", arrayOf(key, value)) }
     /** Forgets pull watermarks so the next sync re-reads everything (used after signing into a different account). */
-    fun resetWatermarks() { db.delete("sync_meta", "key like 'pull.%'", null) }
+	fun resetWatermarks(capturedUserId: String? = null) {
+		db.delete("sync_meta", "key like 'pull.%'", null)
+		if (capturedUserId == null) {
+			runCatching { db.delete(SyncConvergence.LOCAL_VERSIONS, null, null) }
+			runCatching { db.delete(SyncConvergence.LOCAL_CONFLICTS, null, null) }
+		} else {
+			runCatching { db.delete(SyncConvergence.LOCAL_VERSIONS, "user_id = ?", arrayOf(capturedUserId)) }
+			runCatching { db.delete(SyncConvergence.LOCAL_CONFLICTS, "user_id = ?", arrayOf(capturedUserId)) }
+		}
+	}
 
     private fun Cursor.toMap(): Map<String, Any?> = buildMap {
         for (i in 0 until columnCount) put(getColumnName(i), when (getType(i)) {

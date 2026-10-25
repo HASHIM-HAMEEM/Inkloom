@@ -125,7 +125,9 @@ fun NotePadApp(
     onThemeChange: (ThemeMode) -> Unit,
     onDynamicChange: (Boolean) -> Unit,
     initialShare: InboundShareEvent? = null,
+    initialPdfEventId: String? = null,
     onShareConsumed: (String) -> Unit = {},
+    onInboundViewConsumed: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val travelPx = with(LocalDensity.current) { 24.dp.roundToPx() }
@@ -161,9 +163,14 @@ fun NotePadApp(
     }
     val recognizer = remember { com.hashim.notepad.recognition.InkRecognizer() }
     val bundles = remember { com.hashim.notepad.export.BundleCodec(context, repo) }
+    DisposableEffect(recognizer) {
+        onDispose { recognizer.close() }
+    }
     var screen by rememberSaveable(stateSaver = screenSaver) { mutableStateOf<Screen>(Screen.Notebooks) }
     var splitRequest by remember { mutableStateOf<SplitRequest?>(null) }
-    var importing by rememberSaveable { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var handledPdfEventId by rememberSaveable { mutableStateOf<String?>(null) }
+    val libraryImportEvent = libraryInboundImport(initialShare, initialPdf, initialPdfEventId, handledPdfEventId)
 
     suspend fun destinationForPage(notebookId: String, pageId: String, searchQuery: String? = null): Screen {
         if (repo.splitPair(notebookId) != null) {
@@ -218,31 +225,15 @@ fun NotePadApp(
         }
     }
 
-    LaunchedEffect(initialPdf) {
-        val uri = initialPdf ?: return@LaunchedEffect
-        importing = true
-        runCatching {
-            val name = ImportStorage(context).displayName(uri)
-            val kind = context.contentResolver.openInputStream(uri)!!.use { BundleFileClassifier.classify(name, it) }
-            val id = when (kind) {
-                ImportFileKind.NOTEPAD_BUNDLE -> context.contentResolver.openInputStream(uri)!!.use { bundles.import(it) }
-                ImportFileKind.PDF -> importer.importAsNotebook(uri)
-                ImportFileKind.ZIP, ImportFileKind.OTHER -> fileImporter.import(uri, null, null)
-            }
-            kind to id
-        }.onSuccess { (kind, id) ->
-            screen = if (kind == ImportFileKind.PDF || kind == ImportFileKind.NOTEPAD_BUNDLE) Screen.Pages(id)
-            else Screen.Notebooks
-        }.onFailure { android.util.Log.e("NotePad", "File import failed", it); Toast.makeText(context, "Could not import file: ${it.message}", Toast.LENGTH_LONG).show() }
-        importing = false
-    }
-
-    LaunchedEffect(initialShare?.id) {
-        if (initialShare != null) screen = Screen.Notebooks
+    LaunchedEffect(libraryImportEvent?.id) {
+        // The same subject/title, classification, progress, cancellation and password
+        // coordinator now handles picker, VIEW, SEND and SEND_MULTIPLE requests.
+        if (libraryImportEvent != null) screen = Screen.Notebooks
     }
 
     LaunchedEffect(initialAuthCallback) {
         val callback = initialAuthCallback ?: return@LaunchedEffect
+        try {
         screen = Screen.Account
         val parameters = parseAuthCallback(callback.encodedFragment.orEmpty())
         val error = parameters["error_description"] ?: parameters["error"]
@@ -261,6 +252,9 @@ fun NotePadApp(
             SyncManager.get(context).completeEmailConfirmation(accessToken, refreshToken, expiresIn)
         }.onFailure {
             Toast.makeText(context, it.message ?: "Could not confirm the account", Toast.LENGTH_LONG).show()
+        }
+        } finally {
+            initialPdfEventId?.let(onInboundViewConsumed)
         }
     }
 
@@ -322,10 +316,16 @@ fun NotePadApp(
                 when (s) {
                     Screen.Notebooks -> NotebooksScreen(
                         repo = repo, importer = importer, bundles = bundles, exporter = exporter, importing = importing,
-                        sharedItems = initialShare?.share?.uris.orEmpty(),
-                        sharedMimeType = initialShare?.share?.mimeType,
-                        sharedIntentId = initialShare?.id,
-                        onSharedIntentConsumed = onShareConsumed,
+                        sharedItems = libraryImportEvent?.share?.uris.orEmpty(),
+                        sharedMimeType = libraryImportEvent?.share?.mimeType,
+                        sharedIntentId = libraryImportEvent?.id,
+                        onSharedIntentConsumed = { id ->
+                            val viewId = consumedViewEventId(id, initialPdf, initialPdfEventId)
+                            if (viewId != null) {
+                                handledPdfEventId = viewId
+                                onInboundViewConsumed(viewId)
+                            } else onShareConsumed(id)
+                        },
                         onImportingChanged = { importing = it },
                         onOpen = { screen = Screen.Pages(it) },
                         onContinueAtPosition = { notebookId, pageIndex ->
@@ -356,6 +356,7 @@ fun NotePadApp(
                         Box(Modifier.fillMaxSize()) {
                             PagesScreen(
                                 repo = repo, notebookId = s.notebookId, exporter = exporter, recognizer = recognizer, bundles = bundles,
+                                importer = importer,
                                 onBack = { screen = Screen.Notebooks },
                                 onOpenPage = { openPage(s.notebookId, it) },
                             )

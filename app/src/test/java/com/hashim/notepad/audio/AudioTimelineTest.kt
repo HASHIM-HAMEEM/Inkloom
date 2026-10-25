@@ -1,5 +1,6 @@
 package com.hashim.notepad.audio
 
+import com.hashim.notepad.data.AudioMarker
 import com.hashim.notepad.data.InkTimestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +30,29 @@ class AudioTimelineTest {
     @Test
     fun openPauseIsRemovedUntilCurrentRecordingClock() {
         assertEquals(3_000L, AudioTimeline.audioPositionAt(8_000, listOf(AudioPause(3_000))))
+    }
+
+    @Test
+    fun markerConversionIsSharedByReaderAndEditor() {
+        val markers = listOf(
+            AudioMarker("1", "recording", 1_000, "pause-start"),
+            AudioMarker("2", "recording", 3_500, "pause-end"),
+        )
+        assertEquals(2_000L, AudioTimeline.audioPositionAt(4_500, markers))
+    }
+
+    @Test
+    fun missingSegmentRemainsAnHonestTimelineGap() {
+        val plan = AudioTimeline.playbackPlan(
+            names = listOf("one.m4a", "missing.m4a", "three.m4a"),
+            knownDurationsMs = listOf(1_000L, null, 2_000L),
+            totalDurationMs = 4_000L,
+        )
+        assertEquals(3, plan.size)
+        assertEquals(1_000L, plan[0].durationMs)
+        assertFalse(plan[1].available)
+        assertEquals(1_000L, plan[1].durationMs)
+        assertEquals(2_000L, plan[2].durationMs)
     }
 
     @Test

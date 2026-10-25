@@ -18,6 +18,15 @@ object EditorLayoutPolicy {
     fun drawingDockVisible(collapsed: Boolean, imageEditing: Boolean): Boolean =
         !collapsed && !imageEditing
 
+    /**
+     * A decode-failed layer is read-only. History navigation may still flush independent typed or
+     * image edits, but it must not publish an empty surface over the protected corrupt batch.
+     * A dirty ink snapshot is explicitly allowed because it is a real user edit, not the failed
+     * load result.
+     */
+    fun shouldFlushInkBeforeHistory(inkReadOnly: Boolean, hasDirtyInk: Boolean): Boolean =
+        !inkReadOnly || hasDirtyInk
+
     /** Preserve the existing 8dp side margins without forcing a tablet-width bar onto a small phone. */
     fun floatingBarWidthDp(windowWidthDp: Float, preferredWidthDp: Float): Float =
         (windowWidthDp - 16f).coerceAtLeast(1f).coerceAtMost(preferredWidthDp.coerceAtLeast(1f))
