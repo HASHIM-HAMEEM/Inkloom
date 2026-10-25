@@ -8,7 +8,8 @@ import kotlinx.coroutines.CancellationException
  *
  * The callbacks are deliberately injectable so the production path can retain the existing
  * repository/ML Kit objects while deterministic tests can control model availability and results.
- * A page is skipped only when it has no stored stroke bytes; a page with strokes that cannot be
+ * A page is skipped when it has no stored stroke bytes or its ink changes during inference;
+ * a page with strokes that cannot be
  * decoded, recognized, or persisted is failed. Recognition writes happen only after a candidate
  * has been selected, which preserves an existing index when a newer attempt fails.
  */
@@ -17,6 +18,7 @@ class BulkIndexCoordinator(
     private val ensureModel: suspend (String) -> Boolean,
     private val recognizeCandidates: suspend (Page, ByteArray, String) -> List<InkRecognitionCandidate>,
     private val saveRecognition: suspend (String, InkRecognitionCandidate) -> Unit,
+    private val saveCurrentRecognition: (suspend (String, ByteArray, InkRecognitionCandidate) -> Boolean)? = null,
 ) {
     suspend fun index(
         pages: List<Page>,
@@ -62,8 +64,16 @@ class BulkIndexCoordinator(
                 }
 
                 try {
-                    saveRecognition(page.id, candidate)
-                    indexed++
+                    val currentBytes = loadStrokes(page.id)
+                    if (currentBytes == null || !bytes.contentEquals(currentBytes)) {
+                        skipped++
+                        continue
+                    }
+                    val saved = saveCurrentRecognition?.invoke(page.id, bytes, candidate) ?: run {
+                        saveRecognition(page.id, candidate)
+                        true
+                    }
+                    if (saved) indexed++ else skipped++
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (_: Throwable) {

@@ -1,0 +1,43 @@
+existing_feature,current_status,next_acceptance_or_improvement
+Library grid and list,Reviewed,"Profile 500+ notebooks, preserve scroll/selection and long multilingual titles."
+Subjects/folders,v49 identity-preserving parent updates retained,Device/live sync: move/delete folders while a destination changes; verify descendant notes survive.
+Tags,Shared-tag restore regression passes,"Test same-name collisions, rename conflicts and Arabic/Urdu tag ordering."
+Library drag and drop,Reviewed,"Test edge scrolling, cancel, resize and TalkBack alternatives on a device."
+Sorting and Continue reading,v49 page-ID reader anchors retained,"Reorder/delete pages, recreate the activity and change split size; confirm the same page remains visible."
+Notebook create/rename/delete,v49 parent update and account fencing retained,"Two-device edits/deletions, interrupted save and account switching require live acceptance."
+Notebook paper and language,Reviewed,"Compare all six templates and paper colors in editor, covers and export; invalidate recognition on language changes."
+PDF import and password entry,v49 leased import and password-aware append retained,"Run encrypted input, disk-full, cancellation and process death through main import and append."
+Image import / images to notebook,v49 leased image installation retained,"Verify EXIF, transparency, sampled decode quality, cancellation and image lifetime."
+Document scanner,Reviewed,Verify Google scanner first-use readiness and fallback in airplane mode; no new scanner introduced.
+Generic files and Android shares,Reviewed,Verify VIEW/SEND/MULTIPLE deduplication and process recreation with the same validation/error paths.
+Page overview and thumbnails,v49 source-revision preview keys retained,Test memory/disk/in-flight invalidation on device; measure dense notebook scrolling and corrupt sources.
+Add/reorder/delete/bookmark/rotate pages,v49 page anchoring and parent safety retained,"Exercise repeated reorder, sort-key ties, deleted current page and rotation. Search now shares deterministic tie order."
+Duplicate page,v49 complete text/OCR copy handling retained,"Compare ink, text styling, marks, images, OCR boxes and manual authority after copy and failed publication."
+Extract page range,v49 source-bound extraction and indexing retained,Compare full selected payload and OCR source identity; repeat failure/rollback paths on device.
+Append PDF,v49 shared staged/password-aware append retained,"Test encrypted PDFs, cancellation, cleanup races and UI responsiveness with large files."
+Pen and brush styles,Draw-path allocations reduced,"Measure pressure/tilt fidelity, reopen and export appearance across actual stylus devices."
+Highlighter and tape,Existing behavior preserved,"Test overlapping transparency, dark paper, tape reveal, undo and exported output."
+Stroke and pixel erasers,v49 eraser bounds rejection retained,"Measure dense-page erasing; verify swept intersections, cancellation, transformed strokes and audio links."
+"Lasso, copy/paste, resize/recolor",Existing transformations preserved,"Exercise pointer cancel, rotated pages, off-page bounds and page switches during manipulation."
+Undo and redo,Reviewed,Test mixed asynchronous annotation/ink/image/text undo and exceptional history memory bounds.
+"Ruler, hold-shapes, zoom writing, laser",Existing tools preserved,"Check contact-time tool switching, rotation, palm input and cancellation on real hardware."
+Stylus/finger/palm routing and buttons,Draw allocations reduced; input semantics retained,"Run Samsung/Xiaomi/other stylus event, hover, button, eraser and palm traces; no latency claim from host tests."
+Typed notes and handwriting conversion,Copy and sync style contracts fixed,"Verify grapheme editing, composing regions, RTL/Latin baselines, rotated text and cancel behavior."
+Image objects,v49 bounded decode and image generation fencing retained,"Device-test decoded memory, source replacement, selection/undo and recycle timing under pressure."
+Autosave and status,v49 save-before-share and recognition scheduling retained,Interrupt saves/navigation/sharing for all edited modalities; check status truthfulness and disk-full recovery.
+Ink version recovery,v49 history revocation retained; bulk CAS added,New regression verifies stale bulk results cannot publish after history restore; test actual native strokes and journal growth.
+PDF reading / fit / zoom / dark rendering,v49 page-ID anchoring and source-aware caches retained,"Measure sharp zoom, repeated rotation, memory-pressure trimming and split-document rendering."
+"PDF contents, bookmarks, sidebar search",v49 per-page source ownership retained,"Exercise outlines and search-return links across appended PDFs, missing assets and RTL titles."
+"PDF selection, copy, handles, magnifier",v49 manual OCR authority and input routing retained,"Device-test bidirectional/multicolumn selection, handle crossing, magnifier and keyboard/TalkBack."
+PDF highlights/underline/strike/notes,Annotation stream expansion bounded,Verify extraction budgets on representative PDFs and mark/export coordinates after OCR/source changes.
+PDF OCR: English/Arabic/Urdu,v49 manual/source/retry repairs retained; preprocessing allocation removed,"Printed models are bundled. Measure each language separately, including Nastaliq, photos, columns and mixed-script pages."
+Handwriting indexing and conversion,Bulk freshness fixed; first-install offline handwriting remains open,ML Kit still downloads models once. Resolve distribution/runtime policy and benchmark an offline candidate before replacing it.
+Global search,v49 complete search retained; quadratic page numbering removed,"Host timing improved; verify normalized match sets, cancellation and physical-device p95 for large real corpora."
+Split view,Recording ownership repair retained,"Exercise partner deletion, independent positions, narrow windows, shared save and audio ownership."
+Audio record/pause/resume/quality,v49 focus/finalization retained; permission exceptions handled,"Test permission revocation, calls, screen lock, long lectures, rollover, foreground service restrictions and process death."
+Audio playback/seek/speed and ink links,v49 playback/ink timeline retained; Media3 opt-in fixed,"Verify real playback errors, seek/speed/ink timing and finalization latency across codecs/devices."
+Audio interruption recovery / cleanup,v49 interruption recovery and ownership retained,"Test process death during capture/finalization/upload, real reference/lease races and local/cloud cleanup."
+"Sync, account and encryption","v49 versioned CAS/Keystore retained; formatting, version ties, retry and tombstones fixed","Apply migrations 0012 then 0013; verify authenticated two-device convergence, RLS and account/key transitions."
+PDF and editable bundle export/restore,OCR bundle crash and export capture/range defects fixed; v49 native fidelity retained,Run native rendering/options/round-trip acceptance on this final code; upstream native results alone do not validate new edits.
+Appearance / RTL / accessibility / navigation,v49 adaptive targets and motion policy retained; resource lookup corrected,"Verify 200% fonts, real TalkBack order, RTL/IME, navigation and resizable windows; canvas accessibility still needs manual acceptance."
+"Startup, crash recovery, backup and release",v49 redacted diagnostics and credential migration retained,"Final host/build/lint gates in report; signing, real update/backup recovery and native 16 KiB execution remain release gates."

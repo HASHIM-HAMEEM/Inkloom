@@ -15,6 +15,8 @@ object PdfAnnotations {
     private val CONTENTS = Regex("""/Contents\s*(\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\)|<[0-9A-Fa-f\s]*>)""")
     private val REF = Regex("""(\d+)\s+0\s+R""")
     private const val MAX_BYTES = 64L * 1024 * 1024
+    private const val MAX_STREAM_BYTES = 16 * 1024 * 1024
+    private const val MAX_EXPANDED_BYTES = 32 * 1024 * 1024
 
     /** page index (0-based) -> annotation texts, in document order. */
     fun scan(file: File): Map<Int, List<String>> {
@@ -24,9 +26,12 @@ object PdfAnnotations {
         val objects = HashMap<Int, String>()
         collectObjects(raw, objects)
         // Expand object streams (PDF 1.5+) so pages/annots stored inside them are visible too.
+        var expandedBytes = 0
         for ((_, body) in objects.toList()) {
             if (!body.contains("/ObjStm")) continue
-            val inflated = inflateStream(body) ?: continue
+            if (expandedBytes >= MAX_EXPANDED_BYTES) break
+            val inflated = inflateStream(body, minOf(MAX_STREAM_BYTES, MAX_EXPANDED_BYTES - expandedBytes)) ?: continue
+            expandedBytes += inflated.size
             collectFromObjStm(body, inflated, objects)
         }
         val pageObjs = objects.filter { (_, b) -> b.contains("/Type") && Regex("""/Type\s*/Page\b""").containsMatchIn(b) }
@@ -75,7 +80,7 @@ object PdfAnnotations {
         }
     }
 
-    private fun inflateStream(body: String): ByteArray? {
+    internal fun inflateStream(body: String, maxExpandedBytes: Int = MAX_STREAM_BYTES): ByteArray? {
         if (!body.contains("/FlateDecode")) return null
         val s = body.indexOf("stream").takeIf { it >= 0 } ?: return null
         var dataStart = s + 6
@@ -83,10 +88,22 @@ object PdfAnnotations {
         val e = body.lastIndexOf("endstream").takeIf { it > dataStart } ?: return null
         val input = body.substring(dataStart, e).toByteArray(Charsets.ISO_8859_1)
         return runCatching {
-            val inf = Inflater(); inf.setInput(input)
-            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
-            while (!inf.finished()) { val c = inf.inflate(buf); if (c == 0 && (inf.needsInput() || inf.needsDictionary())) break; out.write(buf, 0, c) }
-            inf.end(); out.toByteArray()
+            val inf = Inflater()
+            try {
+                inf.setInput(input)
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                while (!inf.finished()) {
+                    val count = inf.inflate(buf)
+                    if (count == 0) {
+                        if (inf.finished()) break
+                        throw java.io.IOException("Incomplete or non-progressing PDF object stream")
+                    }
+                    if (count > maxExpandedBytes - out.size()) throw java.io.IOException("PDF object stream exceeds expansion budget")
+                    out.write(buf, 0, count)
+                }
+                out.toByteArray()
+            } finally { inf.end() }
         }.getOrNull()
     }
 

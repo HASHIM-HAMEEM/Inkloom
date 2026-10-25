@@ -42,7 +42,7 @@ internal class ContinuousAudioCapture(
             AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minBuffer <= 0) return false
-        val record = runCatching {
+        val record = try {
             AudioRecord(
                 android.media.MediaRecorder.AudioSource.MIC,
                 quality.sampleRate,
@@ -50,7 +50,13 @@ internal class ContinuousAudioCapture(
                 AudioFormat.ENCODING_PCM_16BIT,
                 (minBuffer * 2).coerceAtLeast(quality.sampleRate / 5 * 2),
             )
-        }.getOrNull() ?: return false
+        } catch (_: SecurityException) {
+            return false
+        } catch (_: IllegalArgumentException) {
+            return false
+        } catch (_: UnsupportedOperationException) {
+            return false
+        }
         val encoder = runCatching {
             MediaCodec.createEncoderByType(MIME)
         }.getOrNull() ?: run {

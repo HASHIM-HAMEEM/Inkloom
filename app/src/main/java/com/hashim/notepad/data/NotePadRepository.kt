@@ -187,7 +187,7 @@ class NotePadRepository(
 
     private fun loadPages(notebookId: String, database: SQLiteDatabase = helper.readableDatabase): List<Page> = database.rawQuery(
         """select id, notebook_id, sort_key, kind, asset_id, pdf_page_index, width_pt, height_pt, created_at, updated_at, bookmarked, rotation
-           from pages where notebook_id = ? and deleted_at is null order by sort_key""", arrayOf(notebookId)
+           from pages where notebook_id = ? and deleted_at is null order by sort_key, id""", arrayOf(notebookId)
     ).use { c ->
         buildList {
             while (c.moveToNext()) add(
@@ -223,28 +223,30 @@ class NotePadRepository(
      * a bounded, coherent input while normal edits remain free to commit during the expensive
      * rendering phase.
      */
-    suspend fun pdfExportSnapshot(notebookId: String): PdfExportSnapshot = withContext(Dispatchers.IO) {
+    suspend fun pdfExportSnapshot(notebookId: String, pageRange: IntRange? = null): PdfExportSnapshot = withContext(Dispatchers.IO) {
         val db = helper.writableDatabase
         db.beginTransactionNonExclusive()
         try {
             val pages = loadPages(notebookId, db)
+            pageRange?.let { require(!it.isEmpty() && it.first >= 0 && it.last < pages.size) { "Invalid PDF page range" } }
+            val selectedIds = pages.filterIndexed { index, _ -> pageRange == null || index in pageRange }.mapTo(hashSetOf()) { it.id }
             val paperColor = db.rawQuery(
                 "select cover_color from notebooks where id = ?",
                 arrayOf(notebookId),
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getStringOrNull(0) else null }
             val snapshot = PdfExportSnapshot(
                 pages = pages.mapIndexed { pageIndex, page ->
-                    val sourceAsset = page.assetId?.let { loadAssetForSnapshot(it, db) }
+                    val sourceAsset = page.assetId?.takeIf { page.id in selectedIds }?.let { loadAssetForSnapshot(it, db) }
                     PdfExportPageSnapshot(
                         page = page,
                         sourceAsset = sourceAsset,
-                        images = loadPageImages(page.id, db),
-                        strokeData = loadStrokeDataForSnapshot(page.id, db),
-                        textBlocks = loadTextBlocks(page.id, db),
-                        ocrWords = loadOcrWordsForSnapshot(page, sourceAsset, page.pdfPageIndex ?: pageIndex, db),
+                        images = if (page.id in selectedIds) loadPageImages(page.id, db) else emptyList(),
+                        strokeData = if (page.id in selectedIds) loadStrokeDataForSnapshot(page.id, db) else null,
+                        textBlocks = if (page.id in selectedIds) loadTextBlocks(page.id, db) else emptyList(),
+                        ocrWords = if (page.id in selectedIds) loadOcrWordsForSnapshot(page, sourceAsset, page.pdfPageIndex ?: pageIndex, db) else emptyList(),
                     )
                 },
-                marks = loadPdfMarks(notebookId, db),
+                marks = loadPdfMarks(notebookId, db).filter { it.pageId in selectedIds },
                 paperColor = paperColor,
             )
             db.setTransactionSuccessful()
@@ -937,6 +939,31 @@ class NotePadRepository(
         mark("recognition", pageId); notifyChanged()
     }
 
+    /** Bulk inference must not publish text for ink replaced during an edit, restore or sync. */
+    suspend fun saveInkRecognitionIfUnchanged(
+        pageId: String,
+        expectedStrokes: ByteArray,
+        language: String,
+        text: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val current = loadStrokeDataForSnapshot(pageId, db)
+            if (current == null || !expectedStrokes.contentEquals(current)) return@withContext false
+            db.delete("recognition", "page_id = ? and source = 'ink'", arrayOf(pageId))
+            if (text.isNotBlank()) db.insertOrThrow("recognition", null, ContentValues().apply {
+                put("id", UUID.randomUUID().toString()); put("page_id", pageId); put("source", "ink")
+                put("language", language); put("text", text); put("updated_at", System.currentTimeMillis())
+            })
+            markInTransaction(db, "recognition", pageId)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        runCatching { onLocalChange?.invoke() }
+        notifyChanged()
+        true
+    }
+
     /** Records the newest editor recognition revision before inference starts. */
     fun recordRecognitionRevision(pageId: String, revision: Long) {
         helper.writableDatabase.insertWithOnConflict(
@@ -1297,15 +1324,23 @@ class NotePadRepository(
             query,
             loadNotebooks().map { LibrarySearchDocument(it.id, it.title, it.originalFilename) },
         )
-        val firstPageByNotebook = database.rawQuery(
-            """select p.id, p.notebook_id,
-                      (select count(*) from pages p2 where p2.notebook_id = p.notebook_id
-                       and p2.sort_key <= p.sort_key and p2.deleted_at is null) as idx
-               from pages p where p.deleted_at is null order by p.notebook_id, p.sort_key""",
+        // Build page positions once. Counting predecessors for every recognition row made
+        // search quadratic on long notebooks, even when the query matched no content.
+        val firstPageByNotebook = mutableMapOf<String, Pair<String, Int>>()
+        val pagePositions = mutableMapOf<String, Int>()
+        database.rawQuery(
+            "select id, notebook_id from pages where deleted_at is null order by notebook_id, sort_key, id",
             emptyArray(),
-        ).use { c ->
-            buildMap {
-                while (c.moveToNext()) putIfAbsent(c.getString(1), c.getString(0) to c.getInt(2))
+        ).use { cursor ->
+            var notebookId: String? = null
+            var index = 0
+            while (cursor.moveToNext()) {
+                val currentNotebook = cursor.getString(1)
+                if (currentNotebook != notebookId) { notebookId = currentNotebook; index = 0 }
+                index++
+                val pageId = cursor.getString(0)
+                pagePositions[pageId] = index
+                firstPageByNotebook.putIfAbsent(currentNotebook, pageId to index)
             }
         }
         titleMatches.forEach { match ->
@@ -1329,7 +1364,6 @@ class NotePadRepository(
             var last: RecognitionCursor? = null
             database.rawQuery(
                 """select r.page_id, p.notebook_id, n.title, r.text, r.source,
-                          (select count(*) from pages p2 where p2.notebook_id = p.notebook_id and p2.sort_key <= p.sort_key and p2.deleted_at is null) as idx,
                           n.updated_at, r.updated_at, r.id
                    from recognition r join pages p on p.id = r.page_id join notebooks n on n.id = p.notebook_id
                    where p.deleted_at is null and n.deleted_at is null$predicate
@@ -1344,8 +1378,8 @@ class NotePadRepository(
                     currentCoroutineContext().ensureActive()
                     val text = c.getString(3)
                     val snippet = snippet(text)
-                    if (snippet.isNotEmpty()) addMatch(SearchHit(c.getString(0), c.getString(1), c.getString(2), c.getInt(5), snippet, c.getString(4)))
-                    last = RecognitionCursor(c.getLong(6), c.getLong(7), c.getString(8))
+                    if (snippet.isNotEmpty()) addMatch(SearchHit(c.getString(0), c.getString(1), c.getString(2), pagePositions[c.getString(0)] ?: 1, snippet, c.getString(4)))
+                    last = RecognitionCursor(c.getLong(5), c.getLong(6), c.getString(7))
                 }
             }
             if (rows < SEARCH_PAGE_SIZE) break
@@ -1365,7 +1399,6 @@ class NotePadRepository(
             var last: MarkCursor? = null
             database.rawQuery(
                 """select m.page_id, p.notebook_id, n.title, m.text, m.note,
-                          (select count(*) from pages p2 where p2.notebook_id = p.notebook_id and p2.sort_key <= p.sort_key and p2.deleted_at is null) as idx,
                           m.updated_at, m.id
                    from pdf_marks m join pages p on p.id = m.page_id join notebooks n on n.id = p.notebook_id
                    where m.deleted = 0 and p.deleted_at is null and n.deleted_at is null$predicate
@@ -1377,8 +1410,8 @@ class NotePadRepository(
                     currentCoroutineContext().ensureActive()
                     val content = listOf(c.getString(3), c.getString(4).orEmpty()).filter(String::isNotBlank).joinToString(" ")
                     val snippet = snippet(content)
-                    if (snippet.isNotEmpty()) addMatch(SearchHit(c.getString(0), c.getString(1), c.getString(2), c.getInt(5), snippet, "pdf_mark"))
-                    last = MarkCursor(c.getLong(6), c.getString(7))
+                    if (snippet.isNotEmpty()) addMatch(SearchHit(c.getString(0), c.getString(1), c.getString(2), pagePositions[c.getString(0)] ?: 1, snippet, "pdf_mark"))
+                    last = MarkCursor(c.getLong(5), c.getString(6))
                 }
             }
             if (rows < SEARCH_PAGE_SIZE) break

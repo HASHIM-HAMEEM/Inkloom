@@ -122,6 +122,7 @@ object ImportOwnership {
     ) {
         fun owns(file: File): Boolean =
             assetId.isBlank() ||
+            assetId == "*" ||
             canonicalPath(file) in paths ||
                 file.name.startsWith("$assetId.") ||
                 file.name.startsWith("bundle-$assetId.")

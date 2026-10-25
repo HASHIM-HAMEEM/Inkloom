@@ -46,9 +46,17 @@ class PdfExporter(
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (failure: Throwable) {
-        val snapshot = repo.pdfExportSnapshot(notebookId)
-        sourceProtector.withProtectedSources(snapshot.sourceFilePaths()) {
-            legacyExportNotebook(snapshot, title, options, onProgress, failure)
+        withContext(Dispatchers.IO) {
+            val capture = sourceProtector.protectSnapshotCapture()
+            try {
+                val snapshot = repo.pdfExportSnapshot(notebookId, options.pageRange)
+                sourceProtector.withProtectedSources(snapshot.sourceFilePaths()) {
+                    capture.close()
+                    legacyExportNotebook(snapshot, title, options, onProgress, failure)
+                }
+            } finally {
+                capture.close()
+            }
         }
     }
 

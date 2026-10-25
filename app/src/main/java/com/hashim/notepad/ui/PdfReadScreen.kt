@@ -765,17 +765,16 @@ fun PdfReadScreen(
                         touchSlopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
                     )
                 }
+                val pageDescription = androidx.compose.ui.res.stringResource(
+                    com.hashim.notepad.R.string.accessibility_pdf_page, index + 1, pages.size,
+                )
                 Box(
                     Modifier.width(
                         if (fitPage) minOf(pageWidth, maxHeight * page.displayWidthPt / page.displayHeightPt) else pageWidth,
                     ).aspectRatio(page.displayWidthPt / page.displayHeightPt)
                         .testTag("pdf-read-page-${page.id}")
                         .semantics(mergeDescendants = true) {
-                            contentDescription = context.getString(
-                                com.hashim.notepad.R.string.accessibility_pdf_page,
-                                index + 1,
-                                pages.size,
-                            )
+                            contentDescription = pageDescription
                             onClick(label = "Show or hide reader controls") {
                                 chromeVisible = !chromeVisible
                                 true

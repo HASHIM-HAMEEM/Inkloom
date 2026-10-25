@@ -54,6 +54,7 @@ data class PdfExportOptions(
  * when PdfBox cannot parse a source document.
  */
 interface ExportSourceProtector {
+    fun protectSnapshotCapture(): AutoCloseable = AutoCloseable { }
     /** Q02 supplies a registry-backed implementation; ownership spans snapshot file reads and render. */
     suspend fun <T> withProtectedSources(paths: Set<String>, block: suspend () -> T): T
 }
@@ -80,9 +81,15 @@ class PdfBoxExporter(
         options: PdfExportOptions = PdfExportOptions(),
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
-        val snapshot = repo.pdfExportSnapshot(notebookId)
-        sourceProtector.withProtectedSources(snapshot.sourceFilePaths()) {
-            exportSnapshot(snapshot, title, options, onProgress)
+        val capture = sourceProtector.protectSnapshotCapture()
+        try {
+            val snapshot = repo.pdfExportSnapshot(notebookId, options.pageRange)
+            sourceProtector.withProtectedSources(snapshot.sourceFilePaths()) {
+                capture.close()
+                exportSnapshot(snapshot, title, options, onProgress)
+            }
+        } finally {
+            capture.close()
         }
     }
 

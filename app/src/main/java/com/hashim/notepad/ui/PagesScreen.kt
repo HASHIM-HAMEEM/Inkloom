@@ -391,6 +391,9 @@ fun PagesScreen(
                     saveRecognition = { pageId, candidate ->
                         repo.saveRecognition(pageId, "ink", candidate.language, candidate.text)
                     },
+                    saveCurrentRecognition = { pageId, bytes, candidate ->
+                        repo.saveInkRecognitionIfUnchanged(pageId, bytes, candidate.language, candidate.text)
+                    },
                 ).index(
                     pages = pages,
                     preferredLanguage = lang,

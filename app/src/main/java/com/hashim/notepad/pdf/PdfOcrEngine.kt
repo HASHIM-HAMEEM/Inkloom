@@ -266,11 +266,12 @@ class PdfOcrEngine(private val context: Context) : AutoCloseable {
         val height = source.height
         val pixels = IntArray(width * height)
         source.getPixels(pixels, 0, width, 0, 0, width, height)
-        val lum = IntArray(pixels.size) { pixels[it] and 0xFF }
-        val plan = OcrPreprocess.plan(lum, width, height)
+        // Reuse the readback buffer for luminance instead of retaining another full-frame IntArray.
+        for (i in pixels.indices) pixels[i] = pixels[i] and 0xFF
+        val plan = OcrPreprocess.plan(pixels, width, height)
         Log.i(TAG, "OCR preprocess skew=${plan.skewDegrees} binarize=${plan.binarize} threshold=${plan.threshold}")
         if (plan.binarize) {
-            for (i in pixels.indices) pixels[i] = if (lum[i] < plan.threshold) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            for (i in pixels.indices) pixels[i] = if (pixels[i] < plan.threshold) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
             source.setPixels(pixels, 0, width, 0, 0, width, height)
         }
         if (plan.skewDegrees == 0f) return PreparedBitmap(source, OcrAffine.IDENTITY, 0f)

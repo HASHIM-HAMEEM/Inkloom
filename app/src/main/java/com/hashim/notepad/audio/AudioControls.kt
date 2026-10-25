@@ -253,6 +253,7 @@ internal fun AudioRecorderButton(
 }
 
 @Composable
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun AudioPlaybackBar(
     repo: NotePadRepository,
     notebookId: String,

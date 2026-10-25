@@ -86,6 +86,16 @@ class SyncEngine(
 				result.row?.let { recordConflict(table, rowId, payload, it, result.serverVersion, fence.auth.userId, digest(k)) }
 				throw SyncConvergence.ResolutionException("Cloud changed while you were reviewing this item. Both versions remain retained; review it again.")
 			}
+            requireFence(fence)
+            try {
+                requireTextLayoutPreserved(table, payload, result)
+            } catch (error: SyncCompatibilityException) {
+                // Preserve the successful CAS version so a retry after migration does not conflict
+                // with our own partial write. The unresolved local candidate stays available.
+                result.serverVersion?.let { setServerVersion(table, rowId, it, fence.auth.userId) }
+                recordConflict(table, rowId, payload, result.row, result.serverVersion, fence.auth.userId, digest(k))
+                throw error
+            }
 			committedVersion = result.serverVersion ?: committedVersion
 		}
 		requireFence(fence)
@@ -391,7 +401,7 @@ class SyncEngine(
 		ignorePendingConflict: Boolean = false,
 	): Boolean {
 		// OCR word boxes are derived and device-local; never query or write them through sync.
-		if (table == "ocr_words") return false
+        if (table == "ocr_words") return false
         val id = remoteRowId(table, r)
         val remoteUpdated = ms(r.optString("updated_at", SyncEngine.iso(System.currentTimeMillis())))
         val localKey = when (table) {
@@ -422,16 +432,19 @@ class SyncEngine(
             "select revision,stroke_count,data,updated_at from stroke_batches where page_id = ? and layer = ?",
             arrayOf(r.optString("page_id"), r.optInt("layer").toString()),
         ).use { c -> if (c.moveToFirst()) arrayOf(c.getInt(0), c.getInt(1), c.getBlob(2), c.getLong(3)) else null } else null
-        val localUpdated = when {
+        val strokeDeletionKey = if (table == "stroke_batches") "stroke.deleted.${r.optString("page_id")}.${r.optInt("layer")}" else null
+        val deletedAt = strokeDeletionKey?.let(::meta)?.toLongOrNull()
+        val rowUpdated = when {
             localStroke != null -> localStroke[3] as Long
             table == "assets" || table == "ink_timestamps" || table == "audio_markers" -> null
             else -> db.rawQuery("select updated_at from $table where id = ?", arrayOf(id)).use { if (it.moveToFirst()) it.getLong(0) else null }
         }
+        val localUpdated = listOfNotNull(rowUpdated, deletedAt).maxOrNull()
 		// The old protocol had no server ordering and needed this compatibility guard. A verified
 		// sync_version is authoritative even when its client updated_at is older due to clock skew.
 		val remoteVersion = r.optLong("sync_version", 0L).takeIf { it > 0L }
 		if (remoteVersion == null && localUpdated != null && localUpdated > remoteUpdated) return false
-        if (localUpdated != null && localUpdated == remoteUpdated) {
+        if (remoteVersion == null && localUpdated != null && localUpdated == remoteUpdated) {
             if (table == "stroke_batches") {
                 val remoteData = bytes(r, "data_enc")?.let { Crypto.decrypt(k, it) } ?: return false
                 val localData = localStroke?.get(2) as? ByteArray
@@ -500,6 +513,21 @@ class SyncEngine(
                 cv.put("deleted_at", msOrNull(r, "deleted_at")); cv.put("created_at", ms(r.getString("created_at"))); cv.put("updated_at", remoteUpdated)
             }
             "stroke_batches" -> {
+                if (msOrNull(r, "deleted_at") != null) {
+                    val pageId = r.getString("page_id")
+                    val layer = r.optInt("layer")
+                    localStroke?.let { old ->
+                        InkHistoryStore.record(db, pageId, layer, old[0] as Int, old[1] as Int,
+                            old[2] as ByteArray, old[3] as Long, source = "remote-delete")
+                    }
+                    db.delete("stroke_batches", "page_id = ? and layer = ?", arrayOf(pageId, layer.toString()))
+                    db.delete("recognition", "page_id = ? and source = 'ink'", arrayOf(pageId))
+                    db.delete("recognition_revisions", "page_id = ?", arrayOf(pageId))
+                    // Only legacy rows use this watermark; server versions remain authoritative.
+                    setMeta(strokeDeletionKey!!, maxOf(remoteUpdated, deletedAt ?: Long.MIN_VALUE).toString())
+                    clearOutbox(table, localKey)
+                    return true
+                }
                 val data = bytes(r, "data_enc")?.let { Crypto.decrypt(k, it) } ?: return false
                 db.rawQuery(
                     "select revision,stroke_count,data,updated_at from stroke_batches where page_id = ? and layer = ?",
@@ -527,6 +555,8 @@ class SyncEngine(
             "text_blocks" -> {
                 cv.put("id", id); cv.put("page_id", r.getString("page_id")); cv.put("x_pt", r.getDouble("x_pt").toFloat()); cv.put("y_pt", r.getDouble("y_pt").toFloat())
                 cv.put("w_pt", r.getDouble("w_pt").toFloat()); cv.put("direction", str(r, "direction") ?: "auto"); cv.put("content", decText(k, r, "content_enc") ?: "")
+                if (r.has("font_size_pt") && !r.isNull("font_size_pt")) cv.put("font_size_pt", r.getDouble("font_size_pt").toFloat())
+                if (r.has("rotation_degrees") && !r.isNull("rotation_degrees")) cv.put("rotation_degrees", r.getDouble("rotation_degrees").toFloat())
                 if (r.has("color_argb")) {
                     if (r.isNull("color_argb")) cv.putNull("color_argb") else cv.put("color_argb", r.getInt("color_argb"))
                 } else {
@@ -572,7 +602,7 @@ class SyncEngine(
                 cv.put("deleted", 0)
                 val left = str(r, "left_notebook_id") ?: return false
                 val right = str(r, "right_notebook_id") ?: return false
-                if (!parentExists("notebooks", left) || !parentExists("notebooks", right)) return false
+                if (!parentExists("notebooks", left) || !parentExists("notebooks", right)) throw java.io.IOException("Sync child $table/$id awaits its parent; retry without acknowledging its server version")
                 cv.put("id", id); cv.put("left_notebook_id", left); cv.put("right_notebook_id", right)
                 cv.put("divider_ratio", r.optDouble("divider_ratio", 0.5)); cv.put("swapped", if (r.optBoolean("swapped")) 1 else 0)
                 cv.put("updated_at", remoteUpdated)
@@ -584,7 +614,7 @@ class SyncEngine(
                     return true
                 }
                 val notebookId = str(r, "notebook_id") ?: return false
-                if (!parentExists("notebooks", notebookId)) return false
+                if (!parentExists("notebooks", notebookId)) throw java.io.IOException("Sync child $table/$id awaits its parent; retry without acknowledging its server version")
                 cv.put("id", id); cv.put("notebook_id", notebookId)
                 cv.put("title", decText(k, r, "title_enc") ?: "Lecture recording")
                 cv.put("started_at", r.optString("started_at").takeIf(String::isNotBlank)?.let(::ms) ?: remoteUpdated)
@@ -612,14 +642,14 @@ class SyncEngine(
                     db.delete("ink_timestamps", "recording_id = ? and page_id = ? and item_kind = ? and item_key = ?", arrayOf(recordingId, pageId, r.optString("item_kind"), r.optString("item_key")))
                     clearOutbox(table, childRowId(table, r)); return true
                 }
-                if (!parentExists("recordings", recordingId) || !parentExists("pages", pageId)) return false
+                if (!parentExists("recordings", recordingId) || !parentExists("pages", pageId)) throw java.io.IOException("Sync child $table/$id awaits its parent; retry without acknowledging its server version")
                 cv.put("recording_id", recordingId); cv.put("page_id", pageId); cv.put("item_kind", r.optString("item_kind")); cv.put("item_key", r.optString("item_key")); cv.put("t_ms", r.optLong("t_ms", 0).coerceAtLeast(0))
                 db.delete("ink_timestamps", "recording_id = ? and page_id = ? and item_kind = ? and item_key = ?", arrayOf(recordingId, pageId, r.optString("item_kind"), r.optString("item_key")))
             }
             "audio_markers" -> {
                 if (r.optBoolean("deleted", false)) { db.delete("audio_markers", "id = ?", arrayOf(id)); clearOutbox(table, id); return true }
                 val recordingId = str(r, "recording_id") ?: return false
-                if (!parentExists("recordings", recordingId)) return false
+                if (!parentExists("recordings", recordingId)) throw java.io.IOException("Sync child $table/$id awaits its parent; retry without acknowledging its server version")
                 cv.put("id", id); cv.put("recording_id", recordingId); cv.put("t_ms", r.optLong("t_ms", 0).coerceAtLeast(0)); cv.put("kind", r.optString("kind"))
             }
             "pdf_marks" -> {
@@ -740,6 +770,7 @@ class SyncEngine(
                 requireFence(fence)
                 if (result.applied) {
 					result.serverVersion?.let { setServerVersion(table, payload.optString("id").takeIf { it.isNotBlank() } ?: rowId, it, fence.auth.userId) }
+                    requireTextLayoutPreserved(table, payload, result)
                     if (table == "recordings") {
                         val idsJson = JSONArray(Crypto.decryptText(k, unhex(payload.getString("asset_ids_enc"))))
                         val assetIds = List(idsJson.length()) { idsJson.getString(it) }
@@ -767,6 +798,20 @@ class SyncEngine(
             }
         }
         return pushed
+    }
+
+    private fun requireTextLayoutPreserved(table: String, payload: JSONObject, result: SyncApplyResult) {
+        if (table != "text_blocks") return
+        for (column in listOf("font_size_pt", "rotation_degrees")) {
+            if (!payload.has(column)) continue
+            val expected = payload.optDouble(column)
+            val actual = result.row?.optDouble(column) ?: Double.NaN
+            if (!actual.isFinite() || kotlin.math.abs(actual - expected) > 0.0001) {
+                throw SyncCompatibilityException(
+                    "Sync is paused: the server did not preserve text formatting; apply migration 0013_text_block_layout. Local changes remain queued.",
+                )
+            }
+        }
     }
 
     private fun rows(table: String, where: String, arg: String): List<Map<String, Any?>> =
@@ -845,9 +890,11 @@ class SyncEngine(
                 val data = m["data"] as ByteArray
                 o.put("page_id", m["page_id"]); o.put("layer", m["layer"]); o.put("revision", m["revision"]); o.put("stroke_count", m["stroke_count"])
                 o.put("data_enc", hex(Crypto.encrypt(k, data))); o.put("byte_size", data.size); o.put("updated_at", ts("updated_at"))
+                o.put("deleted_at", JSONObject.NULL)
             }
             "text_blocks" -> {
                 o.put("page_id", m["page_id"]); o.put("x_pt", m["x_pt"]); o.put("y_pt", m["y_pt"]); o.put("w_pt", m["w_pt"]); o.put("direction", m["direction"])
+                o.put("font_size_pt", m["font_size_pt"] ?: 12f); o.put("rotation_degrees", m["rotation_degrees"] ?: 0f)
                 o.put("color_argb", m["color_argb"] ?: JSONObject.NULL)
                 o.put("content_enc", hex(Crypto.encryptText(k, m["content"] as String))); o.put("deleted_at", ts("deleted_at") ?: JSONObject.NULL); o.put("updated_at", ts("updated_at"))
             }

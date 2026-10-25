@@ -260,7 +260,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         canvas.save()
         canvas.clipRect(0f, stripTop, width.toFloat(), height.toFloat())
         canvas.drawColor(paperPaint.color)
-        paperTexturePaint.colorFilter = PorterDuffColorFilter(paperPaint.color, PorterDuff.Mode.MULTIPLY)
+        updatePaperTextureTint()
         paperTexturePaint.alpha = 110
         canvas.drawRect(0f, stripTop, width.toFloat(), height.toFloat(), paperTexturePaint)
         paperTexturePaint.alpha = 255
@@ -371,6 +371,20 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
     private val predictor = MotionEventPredictor.newInstance(this)
     private val templatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFC9CDD6.toInt(); strokeWidth = 0f; style = Paint.Style.STROKE }
     private val paperPaint = Paint().apply { color = 0xFFFFFFFF.toInt() }
+    private var textureTint: Int? = null
+    private val backgroundBitmapMatrix = Matrix()
+    private val selectionViewBounds = RectF()
+    private val regularLassoDash = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+    private var scaledLassoDash: DashPathEffect = regularLassoDash
+    private var lassoDashScale = 1f
+
+    private fun updatePaperTextureTint() {
+        if (textureTint != paperPaint.color) {
+            textureTint = paperPaint.color
+            paperTexturePaint.colorFilter = PorterDuffColorFilter(paperPaint.color, PorterDuff.Mode.MULTIPLY)
+        }
+    }
+
     private val paperTexturePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = PaperTexture.shader() }
     private val paperViewPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x10000000 }
@@ -439,12 +453,12 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
             canvas.clipPath(pageClipPath)
             canvas.save()
             canvas.concat(pageToView)
-            paperTexturePaint.colorFilter = PorterDuffColorFilter(paperPaint.color, PorterDuff.Mode.MULTIPLY)
+            updatePaperTextureTint()
             canvas.drawRect(0f, 0f, pageWidthPt, pageHeightPt, paperTexturePaint)
             drawTemplate(canvas)
             canvas.restore()
             pageBitmap?.let { bmp ->
-                val m = Matrix(pageToView)
+                val m = backgroundBitmapMatrix.apply { set(pageToView) }
                 m.preScale(pageWidthPt / bmp.width, pageHeightPt / bmp.height)
                 canvas.drawBitmap(bmp, m, bitmapPaint)
             }
@@ -459,7 +473,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
                 canvas.drawRect(b, selectionFill)
                 canvas.save(); canvas.scale(1f, 1f); canvas.restore()
                 canvas.restore()
-                val vb = RectF(b); pageToView.mapRect(vb); canvas.drawRect(vb, lassoPaint)
+                val vb = selectionViewBounds.apply { set(b) }; pageToView.mapRect(vb); canvas.drawRect(vb, lassoPaint)
                 val radius = 5f * resources.displayMetrics.density
                 val points = selectionHandlePoints(vb)
                 points.forEach { point ->
@@ -470,10 +484,14 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
             if (lassoActive) {
                 canvas.save(); canvas.concat(pageToView)
                 lassoPaint.strokeWidth = 2f / scale
-                lassoPaint.pathEffect = DashPathEffect(floatArrayOf(10f / scale, 8f / scale), 0f)
+                if (lassoDashScale != scale) {
+                    lassoDashScale = scale
+                    scaledLassoDash = DashPathEffect(floatArrayOf(10f / scale, 8f / scale), 0f)
+                }
+                lassoPaint.pathEffect = scaledLassoDash
                 canvas.drawPath(lassoPath, lassoPaint)
                 lassoPaint.strokeWidth = 2f
-                lassoPaint.pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+                lassoPaint.pathEffect = regularLassoDash
                 canvas.restore()
             }
             if (textBlocks.isNotEmpty()) {

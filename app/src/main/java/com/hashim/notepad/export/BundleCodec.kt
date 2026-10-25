@@ -397,7 +397,7 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
         }
         if (natural != null) {
             val existingId = db.rawQuery(
-                "select ${if (table == "ink_timestamps") "1" else "id"} from $table where ${natural.where} limit 1",
+                "select ${if (table == "ink_timestamps" || table == "ocr_words") "1" else "id"} from $table where ${natural.where} limit 1",
                 natural.args,
             ).use { cursor ->
                 if (!cursor.moveToFirst()) null else when (table) {

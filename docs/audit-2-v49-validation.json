@@ -1,0 +1,39 @@
+{
+  "base_commit": "2c007cf56655a533326ffecb9dd6930c31cd170c",
+  "branch": "review/inkloom-v49-audit2",
+  "baseline": {
+    "tests": 739,
+    "passed": 731,
+    "skipped": 8,
+    "failed": 0,
+    "lint_errors": 4,
+    "lint_warnings": 214
+  },
+  "independent_before": {
+    "tests": 15,
+    "passed": 5,
+    "failed": 10
+  },
+  "final": {
+    "tests": 763,
+    "passed": 755,
+    "skipped": 8,
+    "failed": 0,
+    "added_tests": 24,
+    "lint_errors": 0,
+    "lint_warnings": 209,
+    "preview_assemble": "PASS",
+    "android_test_compile": "PASS",
+    "preview_zip_integrity": "PASS",
+    "preview_zip_alignment_16k": "PASS",
+    "preview_signer": "Android Debug",
+    "device_tests": "NOT RUN",
+    "live_backend_migrations": "NOT RUN"
+  },
+  "remaining": [
+    "Fresh-install offline handwriting models",
+    "Physical-device OCR/stylus/memory/audio/accessibility acceptance",
+    "Backend migration 0013 and live two-device acceptance",
+    "Production signing and upgrade acceptance"
+  ]
+}
