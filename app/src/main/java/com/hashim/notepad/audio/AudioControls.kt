@@ -97,6 +97,11 @@ internal fun AudioRecorderButton(
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: android.content.Context, intent: Intent) {
                 if (intent.action == AudioRecordingService.ACTION_RECORDING_ERROR) {
+                    if (intent.getBooleanExtra(AudioRecordingService.EXTRA_ROLLBACK, false)) {
+                        intent.getStringExtra(AudioRecordingService.EXTRA_RECORDING_ID)
+                            ?.takeIf(String::isNotBlank)
+                            ?.let { id -> scope.launch { repo.finishAudioRecording(id) } }
+                    }
                     recordingError = intent.getStringExtra(AudioRecordingService.EXTRA_ERROR)
                         ?: "Audio recording reported an unknown error."
                 }
@@ -121,8 +126,10 @@ internal fun AudioRecorderButton(
     fun startRecording() {
         scope.launch {
             val id = UUID.randomUUID().toString()
+            var created = false
             runCatching {
                 repo.createAudioRecording(id, notebookId, "${notebookTitle.ifBlank { "Lecture" }} recording")
+                created = true
                 val start = Intent(context, AudioRecordingService::class.java)
                     .setAction(AudioRecordingService.ACTION_START)
                     .putExtra(AudioRecordingService.EXTRA_RECORDING_ID, id)
@@ -132,7 +139,7 @@ internal fun AudioRecorderButton(
                 ContextCompat.startForegroundService(context, start)
                 onRecordingSelected(id)
             }.onFailure {
-                repo.finishAudioRecording(id)
+                if (created) repo.finishAudioRecording(id)
                 recordingError = "Recording could not start: ${it.message ?: "unknown error"}"
             }
         }

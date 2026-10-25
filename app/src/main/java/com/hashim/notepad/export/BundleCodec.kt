@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.hashim.notepad.audio.AudioSegmentFiles
 import com.hashim.notepad.data.NotePadRepository
+import com.hashim.notepad.pdf.ImportOwnership
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -147,6 +148,7 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
         var manifest: JSONObject? = null
         var root: JSONObject? = null
         var total = 0L
+        val ownership = mutableListOf<ImportOwnership.Lease>()
         try {
             ZipInputStream(input.buffered()).use { zip ->
                 var entry = zip.nextEntry
@@ -194,11 +196,11 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
             }
             validateBundle(tables, assetFiles, strokeRefs, journalRefs, entries, primaryId)
             val db = repo.helper.writableDatabase
-            checkNoUnrelatedOverwrite(db, tables.getJSONArray("notebooks"))
+            checkNoUnrelatedOverwrite(db, tables)
             preflightInstallDestinations(tables, assetFiles)
             try {
                 val createdFiles = mutableListOf<File>()
-                val installed = installFiles(stage, tables, assetFiles, entries, createdFiles)
+                val installed = installFiles(stage, tables, assetFiles, entries, createdFiles, ownership)
                 try {
                     db.beginTransaction()
                     try {
@@ -215,9 +217,15 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
             } catch (failure: Throwable) {
                 throw failure
             }
+            // Notify observers and schedule ordinary sync only after SQLite has committed both
+            // imported rows and their outbox entries.
             repo.changed()
+            repo.onLocalChange?.invoke()
             primaryId
-        } finally { stage.deleteRecursively() }
+        } finally {
+            ownership.asReversed().forEach { it.close() }
+            stage.deleteRecursively()
+        }
     }
 
     private fun validateBundle(t: JSONObject, files: JSONArray, strokes: JSONArray, journals: JSONArray, entries: Map<String, File>, primary: String) {
@@ -253,6 +261,7 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
         files: JSONArray,
         entries: Map<String, File>,
         created: MutableList<File>,
+        ownership: MutableList<ImportOwnership.Lease>,
     ): Map<String, String> {
         val installed = mutableMapOf<String, String>()
         return try {
@@ -260,6 +269,7 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
             forEach(files) { f ->
                 val destination = BundleAssetPath.destinationForId(assetsDir, f.getString("id"))
                 installed[f.getString("id")] = destination.absolutePath
+                ownership += ImportOwnership.acquire(context, f.getString("id"), listOf(destination))
                 installNoOverwrite(entries.getValue(f.getString("entry")), destination, created)
             }
             val recordings = tables.optJSONArray("recordings") ?: JSONArray()
@@ -273,6 +283,7 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
                     val stored = segments.getString(i)
                     val safeName = if (File(stored).isAbsolute) "segment-$i${File(stored).extension.takeIf { it.isNotBlank() }?.let { ".$it" } ?: ".audio"}" else stored
                     val destination = AudioSegmentFiles.resolve(context.filesDir, id, safeName) ?: throw IllegalArgumentException("Unsafe audio path")
+                    ownership += ImportOwnership.acquire(context, assetId, listOf(destination))
                     installNoOverwrite(entries.getValue(descriptor.getString("entry")), destination, created)
                     normalized.put(if (File(stored).isAbsolute) safeName else stored)
                     installed[assetId] = destination.absolutePath
@@ -316,7 +327,12 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
             if (table == "ink_history" && !tableExists(db, "ink_history")) continue
             val array = t.optJSONArray(table) ?: continue
             forEach(array) { row ->
-                if (table == "assets") row.put("local_path", installed[row.getString("id")] ?: row.optString("local_path"))
+                if (table == "assets") {
+                    row.put("local_path", installed[row.getString("id")] ?: row.optString("local_path"))
+                    // Bundle bytes are local to this device. Do not retain an exporting account's
+                    // storage reference; normal sync must upload them under the target account.
+                    row.put("storage_key", JSONObject.NULL)
+                }
                 val values = row.toValues()
                 if (table == "stroke_batches") {
                     val data = strokeData[row.getString("id")] ?: throw IllegalArgumentException("Missing stroke layer bytes")
@@ -326,20 +342,113 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
                     val data = journalData[row.getString("id")] ?: throw IllegalArgumentException("Missing ink history bytes")
                     values.put("data", data)
                 }
-                db.insertWithOnConflict(table, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                val actualId = upsertImportedRow(db, table, values)
+                queueImportedOutbox(db, table, row, actualId)
             }
         }
-        // v2 stroke data is kept in separate files and represented by refs in notebook.json.
-        // The refs are copied into rows by importRowsWithStrokeData in the caller's staging map.
-        val refs = t.optJSONArray("stroke_refs")
-        if (refs != null) forEach(refs) { /* refs are installed below by importStrokeRows */ }
     }
 
-    private fun checkNoUnrelatedOverwrite(db: SQLiteDatabase, notebooks: JSONArray) {
-        forEach(notebooks) { row ->
+    /** Merge without SQLite REPLACE, which deletes the old row first and can cascade local children. */
+    private fun upsertImportedRow(db: SQLiteDatabase, table: String, values: ContentValues): String {
+        val natural = when (table) {
+            "stroke_batches" -> NaturalKey("page_id = ? and layer = ?", arrayOf(values.getAsString("page_id"), values.getAsString("layer")))
+            "recognition" -> NaturalKey("page_id = ? and source = ?", arrayOf(values.getAsString("page_id"), values.getAsString("source")))
+            "notebook_tags" -> NaturalKey("notebook_id = ? and tag_id = ?", arrayOf(values.getAsString("notebook_id"), values.getAsString("tag_id")))
+            "ink_timestamps" -> NaturalKey(
+                "recording_id = ? and page_id = ? and item_kind = ? and item_key = ?",
+                arrayOf(values.getAsString("recording_id"), values.getAsString("page_id"), values.getAsString("item_kind"), values.getAsString("item_key")),
+            )
+            "ocr_words" -> NaturalKey("page_id = ? and word_index = ?", arrayOf(values.getAsString("page_id"), values.getAsString("word_index")))
+            else -> null
+        }
+        if (natural != null) {
+            val existingId = db.rawQuery(
+                "select ${if (table == "ink_timestamps") "1" else "id"} from $table where ${natural.where} limit 1",
+                natural.args,
+            ).use { cursor ->
+                if (!cursor.moveToFirst()) null else when (table) {
+                    "ink_timestamps" -> inkTimestampOutboxKey(values)
+                    "ocr_words" -> ""
+                    else -> cursor.getString(0)
+                }
+            }
+            if (existingId != null) {
+                val update = ContentValues(values).apply { remove("id") }
+                db.update(table, update, natural.where, natural.args)
+                return existingId
+            }
+        } else {
+            val id = values.getAsString("id") ?: throw IllegalArgumentException("Imported $table row has no id")
+            if (db.update(table, values, "id = ?", arrayOf(id)) > 0) return id
+        }
+        db.insertOrThrow(table, null, values)
+        return natural?.let {
+            when (table) {
+                "ink_timestamps" -> inkTimestampOutboxKey(values)
+                "ocr_words" -> ""
+                else -> values.getAsString("id")
+            }
+        }
+            ?: values.getAsString("id")
+            ?: throw IllegalArgumentException("Imported $table row has no id")
+    }
+
+    private data class NaturalKey(val where: String, val args: Array<String>)
+
+    private fun queueImportedOutbox(db: SQLiteDatabase, table: String, row: JSONObject, actualId: String) {
+        val key = when (table) {
+            "stroke_batches", "recognition" -> row.getString("page_id")
+            "ink_timestamps" -> inkTimestampOutboxKey(row)
+            "assets", "folders", "tags", "notebooks", "pages", "split_pairs", "recordings", "notebook_tags", "audio_markers", "text_blocks", "page_images", "pdf_marks" -> actualId
+            else -> null // OCR words and ink history are device-local/recovery-only tables.
+        } ?: return
+        db.execSQL("insert or ignore into outbox(table_name, row_id) values (?, ?)", arrayOf(table, key))
+    }
+
+    private fun inkTimestampOutboxKey(row: JSONObject): String = listOf(
+        "ink", row.getString("recording_id"), row.getString("page_id"), row.getString("item_kind"), row.getString("item_key"),
+    ).joinToString(":")
+
+    private fun inkTimestampOutboxKey(values: ContentValues): String = listOf(
+        "ink", values.getAsString("recording_id"), values.getAsString("page_id"), values.getAsString("item_kind"), values.getAsString("item_key"),
+    ).joinToString(":")
+
+    private fun checkNoUnrelatedOverwrite(db: SQLiteDatabase, tables: JSONObject) {
+        forEach(tables.getJSONArray("notebooks")) { row ->
             db.rawQuery("select title, created_at from notebooks where id = ?", arrayOf(row.getString("id"))).use { c ->
                 if (c.moveToFirst() && (c.getString(0) != row.optString("title") || c.getLong(1) != row.optLong("created_at"))) {
                     throw IllegalStateException("Refusing to overwrite a different notebook: ${row.getString("id")}")
+                }
+            }
+        }
+        checkSameParent(db, tables, "pages", arrayOf("notebook_id"))
+        checkSameParent(db, tables, "stroke_batches", arrayOf("page_id", "layer"))
+        checkSameParent(db, tables, "text_blocks", arrayOf("page_id"))
+        checkSameParent(db, tables, "page_images", arrayOf("page_id"))
+        checkSameParent(db, tables, "recognition", arrayOf("page_id"))
+        checkSameParent(db, tables, "ocr_words", arrayOf("page_id", "word_index"))
+        checkSameParent(db, tables, "pdf_marks", arrayOf("notebook_id", "page_id"))
+        checkSameParent(db, tables, "recordings", arrayOf("notebook_id"))
+        checkSameParent(db, tables, "audio_markers", arrayOf("recording_id"))
+        checkSameParent(db, tables, "notebook_tags", arrayOf("notebook_id", "tag_id"))
+        checkSameParent(db, tables, "split_pairs", arrayOf("left_notebook_id", "right_notebook_id"))
+        checkSameParent(db, tables, "ink_history", arrayOf("page_id"))
+    }
+
+    private fun checkSameParent(db: SQLiteDatabase, tables: JSONObject, table: String, columns: Array<String>) {
+        val rows = tables.optJSONArray(table) ?: return
+        if (!tableExists(db, table)) return
+        forEach(rows) { row ->
+            val identity = if (table == "ocr_words") "page_id = ? and word_index = ?" else "id = ?"
+            val identityArgs = if (table == "ocr_words") arrayOf(row.getString("page_id"), row.getString("word_index")) else arrayOf(row.optString("id"))
+            if (identityArgs.any(String::isBlank)) return@forEach
+            val rowLabel = if (table == "ocr_words") "${row.getString("page_id")}/${row.getString("word_index")}" else row.getString("id")
+            db.rawQuery("select ${columns.joinToString(",")} from $table where $identity", identityArgs).use { cursor ->
+                if (!cursor.moveToFirst()) return@use
+                columns.forEachIndexed { index, column ->
+                    val incoming = row.optString(column)
+                    val existing = cursor.getString(index)
+                    if (incoming != existing) throw IllegalStateException("Refusing to rebind $table/$rowLabel to a different $column")
                 }
             }
         }

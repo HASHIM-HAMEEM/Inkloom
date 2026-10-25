@@ -279,6 +279,29 @@ class EditorSaveCoordinator<T>(
     }
 }
 
+/** Returned by the share flow when durable editor state could not be made current. */
+class EditorSaveRequiredException : IllegalStateException(
+    "The latest editor changes could not be saved; export was not started.",
+)
+
+/**
+ * Export gate used by EditorScreen. Export is deliberately not invoked after a failed flush, so a
+ * previously durable row can never be presented as if it represented the current editor.
+ */
+suspend fun <T> awaitEditorSaveBeforeExport(
+    flush: suspend () -> Boolean,
+    export: suspend () -> T,
+): Result<T> {
+    if (!flush()) return Result.failure(EditorSaveRequiredException())
+    return try {
+        Result.success(export())
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        Result.failure(failure)
+    }
+}
+
 data class EditorSaveCoordinatorState(
     val phase: SavePhase = SavePhase.CLEAN,
     val generation: Long = 0L,

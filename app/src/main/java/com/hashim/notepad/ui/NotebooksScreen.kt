@@ -703,20 +703,26 @@ fun NotebooksScreen(
                         }
                         if (imageUris.isNotEmpty()) {
                             val images = mutableListOf<ImportedImageContent>()
+                            val importedImages = mutableListOf<com.hashim.notepad.pdf.ImportedPageImage>()
                             var committed = false
                             try {
                                 imageUris.forEachIndexed { index, uri ->
                                     importProgress = ImportProgress("image ${index + 1} of ${imageUris.size}", (index * 100 / imageUris.size).coerceIn(0, 99))
                                     val image = pageImageImporter.import(uri)
+                                    importedImages += image
                                     val fit = PageImageImporter.fitToA4(image.widthPx, image.heightPx)
                                     images += ImportedImageContent(image.asset, fit[0], fit[1], fit[2], fit[3])
                                 }
                                 val id = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                                    repo.createImageNotebook(sharedTitle.ifBlank { "Image notes" }, images, folder).also { committed = true }
+                                    val notebookId = repo.createImageNotebook(sharedTitle.ifBlank { "Image notes" }, images, folder)
+                                    committed = true
+                                    importedImages.forEach { it.releaseOwnership() }
+                                    notebookId
                                 }
                                 if (firstOpenedId == null) firstOpenedId = id
                             } catch (error: Throwable) {
                                 if (!committed) images.forEach { File(it.asset.localPath).delete() }
+                                importedImages.forEach { it.releaseOwnership() }
                                 throw error
                             }
                         }

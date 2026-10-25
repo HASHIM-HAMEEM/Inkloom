@@ -146,7 +146,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         buildList { while (c.moveToNext()) add(Tag(c.getString(0), c.getString(1), c.getStringOrNull(2), c.getLong(3), c.getLong(4))) }
     }
 
-    private fun loadPages(notebookId: String): List<Page> = helper.readableDatabase.rawQuery(
+    private fun loadPages(notebookId: String, database: SQLiteDatabase = helper.readableDatabase): List<Page> = database.rawQuery(
         """select id, notebook_id, sort_key, kind, asset_id, pdf_page_index, width_pt, height_pt, created_at, updated_at, bookmarked, rotation
            from pages where notebook_id = ? and deleted_at is null order by sort_key""", arrayOf(notebookId)
     ).use { c ->
@@ -178,7 +178,72 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         changes.collect { emit(loadPdfMarks(notebookId)) }
     }.flowOn(Dispatchers.IO)
 
-    private fun loadPdfMarks(notebookId: String): List<PdfMark> = helper.readableDatabase.rawQuery(
+    /**
+     * Captures every database-backed input used by PDF export in one short transaction. The
+     * transaction ends before PDFBox opens any source or performs rendering; export therefore has
+     * a bounded, coherent input while normal edits remain free to commit during the expensive
+     * rendering phase.
+     */
+    suspend fun pdfExportSnapshot(notebookId: String): PdfExportSnapshot = withContext(Dispatchers.IO) {
+        val db = helper.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val pages = loadPages(notebookId, db)
+            val paperColor = db.rawQuery(
+                "select cover_color from notebooks where id = ?",
+                arrayOf(notebookId),
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getStringOrNull(0) else null }
+            val snapshot = PdfExportSnapshot(
+                pages = pages.map { page ->
+                    PdfExportPageSnapshot(
+                        page = page,
+                        sourceAsset = page.assetId?.let { loadAssetForSnapshot(it, db) },
+                        images = loadPageImages(page.id, db),
+                        strokeData = loadStrokeDataForSnapshot(page.id, db),
+                        textBlocks = loadTextBlocks(page.id, db),
+                        ocrWords = loadOcrWordsForSnapshot(page.id, db),
+                    )
+                },
+                marks = loadPdfMarks(notebookId, db),
+                paperColor = paperColor,
+            )
+            db.setTransactionSuccessful()
+            snapshot
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun loadAssetForSnapshot(assetId: String, database: SQLiteDatabase): Asset? = database.rawQuery(
+        "select id, kind, local_path, byte_size, sha256, page_count, name from assets where id = ?",
+        arrayOf(assetId),
+    ).use { c ->
+        if (!c.moveToFirst()) null else Asset(
+            c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4),
+            if (c.isNull(5)) null else c.getInt(5), c.getStringOrNull(6),
+        )
+    }
+
+    private fun loadStrokeDataForSnapshot(pageId: String, database: SQLiteDatabase): ByteArray? = database.rawQuery(
+        "select data from stroke_batches where page_id = ? and layer = 0",
+        arrayOf(pageId),
+    ).use { c -> if (c.moveToFirst()) c.getBlob(0) else null }
+
+    private fun loadOcrWordsForSnapshot(pageId: String, database: SQLiteDatabase): List<OcrWord> = database.rawQuery(
+        "select page_id, word_index, text, left_pt, top_pt, right_pt, bottom_pt, confidence from ocr_words where page_id = ? order by word_index",
+        arrayOf(pageId),
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(
+                OcrWord(
+                    c.getString(0), c.getInt(1), c.getString(2), c.getFloat(3), c.getFloat(4),
+                    c.getFloat(5), c.getFloat(6), c.getFloat(7),
+                ),
+            )
+        }
+    }
+
+    private fun loadPdfMarks(notebookId: String, database: SQLiteDatabase = helper.readableDatabase): List<PdfMark> = database.rawQuery(
         "select id, notebook_id, page_id, kind, color_argb, quads, char_start, char_end, text, note, created_at, updated_at, deleted from pdf_marks where notebook_id = ? and deleted = 0 order by page_id, created_at",
         arrayOf(notebookId),
     ).use { c ->
@@ -662,7 +727,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         changes.collect { emit(loadPageImages(pageId)) }
     }.flowOn(Dispatchers.IO)
 
-    private fun loadPageImages(pageId: String): List<PageImage> = helper.readableDatabase.rawQuery(
+    private fun loadPageImages(pageId: String, database: SQLiteDatabase = helper.readableDatabase): List<PageImage> = database.rawQuery(
         """select i.id, i.page_id, i.asset_id, i.x_pt, i.y_pt, i.w_pt, i.h_pt, i.updated_at, a.local_path
            from page_images i join assets a on a.id = i.asset_id
            where i.page_id = ? and i.deleted_at is null order by i.updated_at, i.id""",
@@ -676,7 +741,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         }
     }
 
-    private fun loadTextBlocks(pageId: String): List<TextBlock> = helper.readableDatabase.rawQuery(
+    private fun loadTextBlocks(pageId: String, database: SQLiteDatabase = helper.readableDatabase): List<TextBlock> = database.rawQuery(
         "select id, page_id, x_pt, y_pt, w_pt, direction, content, updated_at, font_size_pt, color_argb, rotation_degrees from text_blocks where page_id = ? and deleted_at is null order by y_pt", arrayOf(pageId)
     ).use { c ->
         buildList {
@@ -811,6 +876,54 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         mark("recognition", pageId); notifyChanged()
+    }
+
+    /** Records the newest editor recognition revision before inference starts. */
+    fun recordRecognitionRevision(pageId: String, revision: Long) {
+        helper.writableDatabase.insertWithOnConflict(
+            "recognition_revisions",
+            null,
+            ContentValues().apply { put("page_id", pageId); put("revision", revision) },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    /** Revoke only this editor's token; another pane may already own a newer request. */
+    fun invalidateRecognitionRevision(pageId: String, expectedRevision: Long, replacementRevision: Long) {
+        helper.writableDatabase.update(
+            "recognition_revisions",
+            ContentValues().apply { put("revision", replacementRevision) },
+            "page_id = ? and revision = ?",
+            arrayOf(pageId, expectedRevision.toString()),
+        )
+    }
+
+    /** Publishes recognition only when no newer editor request has claimed the page. */
+    suspend fun saveRecognitionIfCurrent(
+        pageId: String,
+        revision: Long,
+        source: String,
+        language: String?,
+        text: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val current = db.rawQuery(
+                "select revision from recognition_revisions where page_id = ?",
+                arrayOf(pageId),
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+            if (current != revision) return@withContext false
+            db.delete("recognition", "page_id = ? and source = ?", arrayOf(pageId, source))
+            if (text.isNotBlank()) db.insertOrThrow("recognition", null, ContentValues().apply {
+                put("id", UUID.randomUUID().toString()); put("page_id", pageId); put("source", source); put("language", language)
+                put("text", text); put("updated_at", System.currentTimeMillis())
+            })
+            db.setTransactionSuccessful()
+            mark("recognition", pageId)
+            notifyChanged()
+            true
+        } finally { db.endTransaction() }
     }
 
     suspend fun ocrWords(pageId: String): List<OcrWord> = withContext(Dispatchers.IO) {
@@ -1570,16 +1683,41 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         title: String,
         startedAt: Long = System.currentTimeMillis(),
     ) = withContext(Dispatchers.IO) {
-        helper.writableDatabase.insertOrThrow("recordings", null, ContentValues().apply {
-            put("id", id)
-            put("notebook_id", notebookId)
-            put("title", title)
-            put("started_at", startedAt)
-            put("updated_at", startedAt)
-            put("segments", "[]")
-            put("active", 1)
-        })
-        notifyChanged()
+        val db = helper.writableDatabase
+        var inserted = false
+        db.beginTransaction()
+        try {
+            val active = db.rawQuery(
+                "select id, notebook_id from recordings where active = 1 and deleted = 0 order by started_at, id",
+                null,
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getString(1))
+                }
+            }
+            when {
+                active.size == 1 && active.single() == (id to notebookId) -> Unit
+                active.isNotEmpty() -> throw IllegalStateException(
+                    "Another notebook already owns the active audio recording session.",
+                )
+                else -> {
+                    db.insertOrThrow("recordings", null, ContentValues().apply {
+                        put("id", id)
+                        put("notebook_id", notebookId)
+                        put("title", title)
+                        put("started_at", startedAt)
+                        put("updated_at", startedAt)
+                        put("segments", "[]")
+                        put("active", 1)
+                    })
+                    inserted = true
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (inserted) notifyChanged()
     }
 
     suspend fun activeAudioRecordingId(notebookId: String): String? = withContext(Dispatchers.IO) {
@@ -1604,6 +1742,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
     suspend fun appendAudioSegment(recordingId: String, segmentPath: String, durationMs: Long) =
         withContext(Dispatchers.IO) {
             val db = helper.writableDatabase
+            var changed = false
             db.beginTransaction()
             try {
                 val current = db.rawQuery(
@@ -1616,22 +1755,36 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
                         paths to cursor.getLong(1)
                     } else null
                 } ?: return@withContext
-                val paths = if (segmentPath in current.first) current.first else current.first + segmentPath
-                db.update(
-                    "recordings",
-                    ContentValues().apply {
-                        put("segments", JSONArray(paths).toString())
-                        put("duration_ms", current.second + durationMs.coerceAtLeast(0))
-                        put("updated_at", System.currentTimeMillis())
-                    },
-                    "id = ?",
-                    arrayOf(recordingId),
-                )
+                if (segmentPath !in current.first) {
+                    val paths = current.first + segmentPath
+                    val currentDuration = current.second.coerceAtLeast(0L)
+                    val contribution = durationMs.coerceAtLeast(0L)
+                    val nextDuration = if (contribution > Long.MAX_VALUE - currentDuration) {
+                        Long.MAX_VALUE
+                    } else {
+                        currentDuration + contribution
+                    }
+                    db.update(
+                        "recordings",
+                        ContentValues().apply {
+                            put("segments", JSONArray(paths).toString())
+                            put("duration_ms", nextDuration)
+                            put("updated_at", System.currentTimeMillis())
+                        },
+                        "id = ?",
+                        arrayOf(recordingId),
+                    )
+                    markInTransaction(db, "recordings", recordingId)
+                    changed = true
+                }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
-            notifyChanged()
+            if (changed) {
+                runCatching { onLocalChange?.invoke() }
+                notifyChanged()
+            }
         }
 
     suspend fun finishAudioRecording(recordingId: String) = withContext(Dispatchers.IO) {

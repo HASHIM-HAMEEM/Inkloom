@@ -84,10 +84,11 @@ import com.hashim.notepad.export.PdfExporter
 import com.hashim.notepad.ink.StrokeStore
 import com.hashim.notepad.pdf.PdfPageSource
 import com.hashim.notepad.pdf.PdfiumDispatcher
+import com.hashim.notepad.recognition.BulkIndexCoordinator
 import com.hashim.notepad.recognition.InkRecognizer
 import com.hashim.notepad.recognition.RecognitionCandidatePolicy
-import com.hashim.notepad.recognition.RecognitionLanguageResult
 import com.hashim.notepad.ui.icons.AppIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.ReorderableItem
@@ -177,7 +178,18 @@ fun PagesScreen(
     }
 
     fun run(label: String, block: suspend () -> Unit) {
-        scope.launch { busy = label; runCatching { block() }.onFailure { Toast.makeText(context, "${label.trimEnd('…')} failed: ${it.message}", Toast.LENGTH_LONG).show() }; busy = null }
+        scope.launch {
+            busy = label
+            try {
+                block()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                Toast.makeText(context, "${label.trimEnd('…')} failed: ${error.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = null
+            }
+        }
     }
 
     fun openExport() {
@@ -318,35 +330,28 @@ fun PagesScreen(
                     lang,
                     RecognitionCandidatePolicy.fallbackLanguagesFor(lang),
                 )
-                for (p in pages) {
-                    val bytes = repo.loadStrokes(p.id) ?: continue
-                    val strokes = StrokeStore.decode(bytes)
-                    val batches = languages.mapNotNull { recognitionLanguage ->
-                        runCatching {
-                            if (!recognizer.ensureModel(recognitionLanguage)) return@runCatching null
-                            RecognitionLanguageResult(
-                                recognitionLanguage,
-                                recognizer.recognizeCandidates(
-                                    strokes,
-                                    recognitionLanguage,
-                                    p.widthPt,
-                                    p.heightPt,
-                                    preContext = "",
-                                ),
-                            )
-                        }.onFailure {
-                            // A missing preferred model must not prevent the explicit fallback model.
-                        }.getOrNull()
-                    }
-                    RecognitionCandidatePolicy.selectPrimary(
-                        batches,
-                        preferredLanguage = languages.first(),
-                        fallbackLanguages = languages.drop(1),
-                    )?.let { candidate ->
-                        repo.saveRecognition(p.id, "ink", candidate.language, candidate.text)
-                    }
-                }
-                Toast.makeText(context, "Handwriting indexed for search", Toast.LENGTH_SHORT).show()
+                val summary = BulkIndexCoordinator(
+                    loadStrokes = repo::loadStrokes,
+                    ensureModel = recognizer::ensureModel,
+                    recognizeCandidates = { page, bytes, recognitionLanguage ->
+                        val strokes = StrokeStore.decode(bytes)
+                        recognizer.recognizeCandidates(
+                            strokes,
+                            recognitionLanguage,
+                            page.widthPt,
+                            page.heightPt,
+                            preContext = "",
+                        )
+                    },
+                    saveRecognition = { pageId, candidate ->
+                        repo.saveRecognition(pageId, "ink", candidate.language, candidate.text)
+                    },
+                ).index(
+                    pages = pages,
+                    preferredLanguage = lang,
+                    fallbackLanguages = languages.drop(1),
+                )
+                Toast.makeText(context, summary.message(), Toast.LENGTH_LONG).show()
             }
         }
         SheetSection("Pages")

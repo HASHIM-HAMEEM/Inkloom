@@ -94,6 +94,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hashim.notepad.data.EditorSaveCoordinator
+import com.hashim.notepad.data.EditorSaveRequiredException
+import com.hashim.notepad.data.awaitEditorSaveBeforeExport
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.audio.AudioPlaybackBar
 import com.hashim.notepad.audio.AudioRecorderButton
@@ -107,6 +109,8 @@ import com.hashim.notepad.data.PdfMarkKind
 import com.hashim.notepad.data.SavePhase
 import com.hashim.notepad.data.SaveState
 import com.hashim.notepad.data.TextBlock
+import com.hashim.notepad.export.ExportSourceProtector
+import com.hashim.notepad.export.NoOpExportSourceProtector
 import com.hashim.notepad.export.PdfExporter
 import com.hashim.notepad.ink.BrushSpec
 import com.hashim.notepad.ink.InkSurfaceView
@@ -124,7 +128,9 @@ import com.hashim.notepad.pdf.PdfTextCache
 import com.hashim.notepad.pdf.PdfWordSnap
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import com.hashim.notepad.pdf.PageImageImporter
-import com.hashim.notepad.recognition.InkRecognizer
+import com.hashim.notepad.recognition.AutomaticInkRecognitionCoordinator
+import com.hashim.notepad.recognition.AutomaticInkRecognitionRequest
+import com.hashim.notepad.recognition.InkRecognitionGateway
 import com.hashim.notepad.recognition.RecognitionCandidatePolicy
 import com.hashim.notepad.recognition.RecognitionLanguageResult
 import com.hashim.notepad.recognition.TextBlockGeometry
@@ -257,7 +263,8 @@ fun EditorScreen(
     repo: NotePadRepository,
     notebookId: String,
     pageId: String,
-    recognizer: InkRecognizer,
+    recognizer: InkRecognitionGateway,
+    sourceProtector: ExportSourceProtector = NoOpExportSourceProtector,
     onBack: () -> Unit,
     onNavigateToPage: (String) -> Unit,
     onOpenSideBySide: ((String, String) -> Unit)? = null,
@@ -409,7 +416,7 @@ fun EditorScreen(
     }
     val color = activeBrushSettings.color
     val size = activeBrushSettings.size
-    val exporter = remember(context, repo) { PdfExporter(context, repo) }
+    val exporter = remember(context, repo, sourceProtector) { PdfExporter(context, repo, sourceProtector) }
     fun updateActiveBrushSettings(update: (ToolBrushSettings) -> ToolBrushSettings) {
         val updated = update(activeBrushSettings)
         if (tool == InkTool.HIGHLIGHTER) {
@@ -432,6 +439,8 @@ fun EditorScreen(
     var loadedFor by remember { mutableStateOf<String?>(null) }
     var dirtyStrokes by remember(pageId) { mutableStateOf<List<Stroke>?>(null) }
     var strokeAutosaveGeneration by remember(pageId) { mutableIntStateOf(0) }
+    var strokeRecognitionRevision by remember(pageId) { mutableLongStateOf(0L) }
+    var strokeRecognitionRequest by remember(pageId) { mutableStateOf<AutomaticInkRecognitionRequest?>(null) }
     var surfaceReloadToken by remember(pageId) { mutableIntStateOf(0) }
     var processedHighlighterStrokeCount by remember(page?.id) { mutableIntStateOf(-1) }
     var dirtyPageImages by remember(pageId) { mutableStateOf<Pair<String, List<PageImage>>?>(null) }
@@ -447,6 +456,16 @@ fun EditorScreen(
     // NonCancellable IO write to finish. ON_STOP and onDispose both await flush before cleanup.
     val editorSaveScope = remember(repo, pageId) {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    val automaticInkRecognition = remember(repo) {
+        AutomaticInkRecognitionCoordinator(
+            onRequest = repo::recordRecognitionRevision,
+            onInvalidation = repo::invalidateRecognitionRevision,
+        )
+    }
+    DisposableEffect(automaticInkRecognition, page?.id) {
+        val outgoingPageId = page?.id
+        onDispose { outgoingPageId?.let(automaticInkRecognition::invalidate) }
     }
     val editorSaveCoordinator = remember(repo, pageId) {
         EditorSaveCoordinator<EditorSaveSnapshot>(
@@ -562,6 +581,32 @@ fun EditorScreen(
         pageSidebarOpen = next.open
         pageSidebarTab = next.tab
     }
+    suspend fun flushEditorAggregateBeforeExport(): Boolean {
+        val currentPage = page ?: return false
+        val currentState = editorSaveCoordinator.state.value
+        val hasPendingSnapshot = currentState.pending ||
+            dirtyStrokes != null || dirtyPageImages != null || dirtyTextBlocks != null
+        if (!hasPendingSnapshot) return true
+
+        // Re-read the surface at the gate so an undo/redo or just-finished stroke cannot leave an
+        // older callback payload as the coordinator's last aggregate snapshot.
+        val strokes = if (loadedFor == currentPage.id) surface?.strokes() else dirtyStrokes
+        if (strokes != null) dirtyStrokes = strokes
+        enqueueEditorSnapshot(
+            targetPageId = currentPage.id,
+            strokes = strokes,
+            images = dirtyPageImages?.second,
+            textBlocks = dirtyTextBlocks,
+        )
+        val saved = editorSaveCoordinator.flush()
+        if (saved && !editorSaveCoordinator.state.value.pending) {
+            dirtyStrokes = null
+            dirtyPageImages = null
+            dirtyTextBlocks = null
+        }
+        return saved
+    }
+
     suspend fun flushCurrentStrokesBeforeHistory(): Boolean {
         val currentPage = page ?: return false
         val strokes = surface?.strokes() ?: dirtyStrokes
@@ -592,6 +637,9 @@ fun EditorScreen(
     fun refreshAfterHistoryRestore() {
         // Invalidate pending autosave work and make the page loader read the transaction's new bytes.
         ++strokeAutosaveGeneration
+        automaticInkRecognition.invalidate(page?.id)
+        strokeRecognitionRequest = null
+        ++strokeRecognitionRevision
         editorSaveCoordinator.invalidate()
         dirtyStrokes = null
         dirtyPageImages = null
@@ -694,11 +742,15 @@ fun EditorScreen(
         if (uri != null) scope.launch {
             runCatching {
                 val imported = PageImageImporter(context).import(uri)
-                val target = surface ?: return@runCatching
-                val bounds = target.imagePlacement(imported.widthPx, imported.heightPx)
-                val row = repo.addPageImage(pageId, imported.asset, bounds.left, bounds.top, bounds.width(), bounds.height())
-                target.addPageImage(row)
-                target.enterImageObjectEditMode(row.id)
+                try {
+                    val target = surface ?: return@runCatching
+                    val bounds = target.imagePlacement(imported.widthPx, imported.heightPx)
+                    val row = repo.addPageImage(pageId, imported.asset, bounds.left, bounds.top, bounds.width(), bounds.height())
+                    target.addPageImage(row)
+                    target.enterImageObjectEditMode(row.id)
+                } finally {
+                    imported.releaseOwnership()
+                }
             }.onFailure { Toast.makeText(context, "Could not insert image: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
@@ -771,6 +823,7 @@ fun EditorScreen(
         val p = page ?: return@LaunchedEffect
         val s = surface ?: return@LaunchedEffect
         if (loadedFor == p.id) return@LaunchedEffect
+        loadedFor?.takeIf { it != p.id }?.let(automaticInkRecognition::invalidate)
         s.setRevealPage(p.id)
         s.setPageGeometry(p.widthPt, p.heightPt, p.kind)
         s.setPageRotation(p.rotation)
@@ -781,8 +834,18 @@ fun EditorScreen(
         s.setStrokes(strokes)
         var observedStrokeCount = strokes.size
         s.onStrokesChanged = { changed ->
-            dirtyStrokes = changed
-            enqueueEditorSnapshot(p.id, strokes = changed)
+            val immutableSnapshot = changed.toList()
+            dirtyStrokes = immutableSnapshot
+            val revision = ++strokeRecognitionRevision
+            strokeRecognitionRequest = automaticInkRecognition.submit(
+                pageId = p.id,
+                revision = revision,
+                strokes = immutableSnapshot,
+                pageWidth = p.widthPt,
+                pageHeight = p.heightPt,
+                preferredLanguage = language,
+            )
+            enqueueEditorSnapshot(p.id, strokes = immutableSnapshot)
             if (changed.size > observedStrokeCount) {
                 (observedStrokeCount until changed.size).forEach { index ->
                     if (audioObservedItemKeys.add("stroke:$index")) {
@@ -901,43 +964,31 @@ fun EditorScreen(
         surface?.setPage(bmp)
     }
 
-    // Recognition remains delayed after the edit, but persistence is owned by the aggregate
-    // coordinator above so status cannot claim Saved while another modality is still dirty.
-    LaunchedEffect(dirtyStrokes, page?.id, loadedFor, strokeAutosaveGeneration) {
-        val strokes = dirtyStrokes ?: return@LaunchedEffect
-        val p = page ?: return@LaunchedEffect
-        val generation = strokeAutosaveGeneration
-        delay(3100)
-        if (generation != strokeAutosaveGeneration) return@LaunchedEffect
-        val languages = RecognitionCandidatePolicy.languageOrder(
-            language,
-            RecognitionCandidatePolicy.fallbackLanguagesFor(language),
+    // Recognition is keyed by an immutable edit request, not by dirty save state. A completed
+    // aggregate save may clear dirtyStrokes while this delayed request is still valid.
+    val currentPageId by rememberUpdatedState(page?.id)
+    val currentLoadedPageId by rememberUpdatedState(loadedFor)
+    val currentStrokeRevision by rememberUpdatedState(strokeRecognitionRevision)
+    LaunchedEffect(strokeRecognitionRequest, page?.id, loadedFor) {
+        val request = strokeRecognitionRequest ?: return@LaunchedEffect
+        automaticInkRecognition.run(
+            request = request,
+            recognizer = recognizer,
+            isCurrent = {
+                currentPageId == request.pageId &&
+                    currentLoadedPageId == request.pageId &&
+                    currentStrokeRevision == request.revision
+            },
+            save = { recognitionRequest, candidateLanguage, text ->
+                repo.saveRecognitionIfCurrent(
+                    pageId = recognitionRequest.pageId,
+                    revision = recognitionRequest.persistenceRevision,
+                    source = "ink",
+                    language = candidateLanguage,
+                    text = text,
+                )
+            },
         )
-        val batches = languages.mapNotNull { recognitionLanguage ->
-            if (!runCatching { recognizer.isModelDownloaded(recognitionLanguage) }.getOrDefault(false)) {
-                null
-            } else {
-                runCatching {
-                    RecognitionLanguageResult(
-                        recognitionLanguage,
-                        recognizer.recognizeCandidates(
-                            strokes,
-                            recognitionLanguage,
-                            p.widthPt,
-                            p.heightPt,
-                            preContext = "",
-                        ),
-                    )
-                }.onFailure { Log.w("NotePad", "recognition $recognitionLanguage", it) }.getOrNull()
-            }
-        }
-        RecognitionCandidatePolicy.selectPrimary(
-            batches,
-            preferredLanguage = languages.first(),
-            fallbackLanguages = languages.drop(1),
-        )?.let { candidate ->
-            repo.saveRecognition(p.id, "ink", candidate.language, candidate.text)
-        }
     }
 
     var colorPop by remember { mutableStateOf(false) }
@@ -1885,9 +1936,20 @@ fun EditorScreen(
                     "Share notebook as PDF",
                     onClick = {
                         scope.launch {
-                            runCatching { exporter.exportNotebook(notebookId, notebook?.title ?: "Notebook") }
+                            val exportResult = awaitEditorSaveBeforeExport(
+                                flush = { flushEditorAggregateBeforeExport() },
+                                export = { exporter.exportNotebook(notebookId, notebook?.title ?: "Notebook") },
+                            )
+                            exportResult
                                 .onSuccess { exporter.share(it) }
-                                .onFailure { Toast.makeText(context, "Export failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                                .onFailure { failure ->
+                                    val message = if (failure is EditorSaveRequiredException) {
+                                        "Couldn't save your latest changes. Retry before sharing."
+                                    } else {
+                                        "Export failed: ${failure.message}"
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                }
                         }
                     },
                     enabled = !toolbarHidden,

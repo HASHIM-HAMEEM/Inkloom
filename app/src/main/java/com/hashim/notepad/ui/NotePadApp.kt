@@ -43,6 +43,8 @@ import com.hashim.notepad.pdf.ImportStorage
 import com.hashim.notepad.pdf.FileImporter
 import com.hashim.notepad.export.BundleFileClassifier
 import com.hashim.notepad.export.ImportFileKind
+import com.hashim.notepad.export.ExportSourceProtector
+import com.hashim.notepad.pdf.ImportOwnership
 import com.hashim.notepad.sync.SyncManager
 import com.hashim.notepad.sync.SyncState
 import kotlinx.coroutines.Dispatchers
@@ -151,7 +153,12 @@ fun NotePadApp(
     var drawerVisible by remember { mutableStateOf(false) }
     val importer = remember { PdfImporter(context, repo) }
     val fileImporter = remember { FileImporter(context, repo) }
-    val exporter = remember { com.hashim.notepad.export.PdfExporter(context, repo) }
+    val exportSourceProtector = remember(context) {
+        com.hashim.notepad.export.RegistryExportSourceProtector(context)
+    }
+    val exporter = remember(context, repo, exportSourceProtector) {
+        com.hashim.notepad.export.PdfExporter(context, repo, exportSourceProtector)
+    }
     val recognizer = remember { com.hashim.notepad.recognition.InkRecognizer() }
     val bundles = remember { com.hashim.notepad.export.BundleCodec(context, repo) }
     var screen by rememberSaveable(stateSaver = screenSaver) { mutableStateOf<Screen>(Screen.Notebooks) }
@@ -203,10 +210,11 @@ fun NotePadApp(
     LaunchedEffect(repo) {
         withContext(Dispatchers.IO) {
             com.hashim.notepad.pdf.PdfTextCache.clearStaleCacheVersions(context)
-            val referenced = repo.helper.readableDatabase.rawQuery("select local_path from assets", null).use { cursor ->
-                buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+            ImportStorage.cleanOrphans(context) {
+                repo.helper.readableDatabase.rawQuery("select local_path from assets", null).use { cursor ->
+                    buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+                }
             }
-            ImportStorage.cleanOrphans(context, referenced)
         }
     }
 
@@ -360,6 +368,7 @@ fun NotePadApp(
                                 onBack = { screen = if (s.returnToRead) Screen.Read(s.notebookId, s.pageId) else Screen.Pages(s.notebookId) },
                                 onNavigateToPage = { screen = Screen.Editor(s.notebookId, it, s.returnToRead) },
                                 onOpenSideBySide = { notebookId, pageId -> splitRequest = SplitRequest(notebookId, pageId) },
+                                sourceProtector = exportSourceProtector,
                             )
                         }
                     }
@@ -382,6 +391,7 @@ fun NotePadApp(
                     is Screen.Split -> SplitViewScreen(
                         repo = repo,
                         recognizer = recognizer,
+                        sourceProtector = exportSourceProtector,
                         persistScope = appScope,
                         openedNotebookId = s.notebookId,
                         openedPageId = s.pageId,

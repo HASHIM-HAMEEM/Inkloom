@@ -1,0 +1,376 @@
+{
+  "status": "PARTIAL: nine priority repairs host/source verified; native/device/live-sync/signing gates remain",
+  "created_utc": "2026-10-25T13:24:26.737092+00:00",
+  "base_commit": "c521e02bed334c4884d0104657d7d06922c1cd0d",
+  "branch": "main",
+  "version_code": 48,
+  "version_name": "0.19.0-safety1",
+  "package": "com.hashim.notepad.fullpreview",
+  "host_suite": {
+    "tests": 639,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 631
+  },
+  "focused_suite": {
+    "tests": 52,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 52
+  },
+  "acceptance_criteria": [
+    {
+      "id": "Q01",
+      "requirement": "Sync parent/cursor integrity",
+      "state": "PASS: host/source contracts",
+      "tests": 5,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.sync.ReviewQ01ParentUpdatePreservesChildrenTest",
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q02",
+      "requirement": "Import/materialization/cleanup ownership",
+      "state": "PASS: host/source contracts",
+      "tests": 11,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.pdf.ReviewQ02ImportOwnershipSeamTest",
+          "tests": 6,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.hashim.notepad.pdf.ReviewQ02ImportStorageOwnershipTest",
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q04",
+      "requirement": "Export fallback/options/cancellation safety",
+      "state": "PASS: host/source contracts",
+      "tests": 4,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.export.ReviewQ04ExportSafetyHostTest",
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q05",
+      "requirement": "Durable save/snapshot/source-byte lifetime",
+      "state": "PASS: host/source contracts",
+      "tests": 4,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.data.ReviewQ05EditorShareSaveGateTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.hashim.notepad.sync.ReviewQ05SyncExportSourceLifetimeTest",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q06",
+      "requirement": "App-wide recording ownership and ordering",
+      "state": "PASS: host/source contracts",
+      "tests": 7,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.audio.Q06AudioSessionOwnerTest",
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        {
+          "name": "com.hashim.notepad.data.Q06OneActiveRecordingBaselineRedTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q15",
+      "requirement": "Audio append idempotency and bounded duration",
+      "state": "PASS: host/source contracts",
+      "tests": 3,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.data.ReviewQ15AudioSegmentAppendHostTest",
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q07",
+      "requirement": "Non-destructive bundle restore and grouped delivery",
+      "state": "PASS: host/source contracts",
+      "tests": 4,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.export.ReviewQ07BundleRestoreOutboxTest",
+          "tests": 4,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q03",
+      "requirement": "Immutable/current recognition and persisted revocation",
+      "state": "PASS: host/source contracts",
+      "tests": 9,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.recognition.ReviewQ03AutomaticRecognitionCoordinatorTest",
+          "tests": 9,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "id": "Q20",
+      "requirement": "Truthful batch indexing and cancellation",
+      "state": "PASS: host/source contracts",
+      "tests": 5,
+      "classes": [
+        {
+          "name": "com.hashim.notepad.recognition.ReviewQ20BulkIndexCoordinatorTest",
+          "tests": 5,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      ]
+    }
+  ],
+  "inherited_skips": [
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderPhoneShots",
+      "test": "reader_phone_dark"
+    },
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderPhoneShots",
+      "test": "reader_phone_light"
+    },
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderPhoneShots",
+      "test": "reader_pair_picker"
+    },
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderRtlShots",
+      "test": "reader_phone_rtl"
+    },
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderTabletShots",
+      "test": "reader_sidebar_tablet"
+    },
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderTabletShots",
+      "test": "reader_tablet_light"
+    },
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderTabletShots",
+      "test": "reader_split_tablet"
+    },
+    {
+      "class_name": "com.hashim.notepad.ui.shots.ReaderTabletShots",
+      "test": "reader_tablet_dark"
+    }
+  ],
+  "preview_assembly": "PASS: optimized unsigned inspection artifact; not distributed or installable",
+  "instrumentation_compilation": "PASS: Kotlin compilation, not execution",
+  "apk_inspection": {
+    "package": "com.hashim.notepad.fullpreview",
+    "version_code": 48,
+    "version_name": "0.19.0-safety1",
+    "abis": [
+      "arm64-v8a"
+    ],
+    "size_bytes": 43936425,
+    "sha256": "27235a25d41bf31bc0c57d28f045872b5541c0a1c144735b6d051a611c270499",
+    "zip_crc_ok": true,
+    "zip_alignment_16kb": true,
+    "signature": "UNSIGNED",
+    "bundled_model_assets_verified": [
+      {
+        "code": "eng",
+        "bytes": 4113088,
+        "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+        "source": "unchanged transferred v43 bundled asset",
+        "license": "Apache-2.0"
+      },
+      {
+        "code": "ara",
+        "bytes": 1432056,
+        "sha256": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729",
+        "source": "unchanged transferred v43 bundled asset",
+        "license": "Apache-2.0"
+      },
+      {
+        "code": "urd",
+        "bytes": 7994323,
+        "sha256": "65af3f6e50a3c3df15d7b405aab5d467e53433207745c8f5be5b8ff1a58a67c8",
+        "source": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/urd.traineddata",
+        "license": "Apache-2.0"
+      }
+    ],
+    "elf_load_alignment": [
+      {
+        "library": "lib/arm64-v8a/libandroidx.graphics.path.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libdigitalink.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libgraphics-core.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libink.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libjpeg.so",
+        "load_alignment_bytes": [
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libleptonica.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpdfium.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpdfiumandroid.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpngx.so",
+        "load_alignment_bytes": [
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libtesseract.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      }
+    ],
+    "elf_load_alignment_16kb": true,
+    "physical_16kb_device_execution": false,
+    "compatible_update_verified": false,
+    "distributed": false
+  },
+  "independent_source_review": {
+    "initial_report": "workstreams/final-critic.md",
+    "final_two_blocker_report": "workstreams/final-two-blocker-verifier.md",
+    "two_blockers_closed": true,
+    "evidence_qualification": "Earlier verifier used eight Q03 cases; the newest typed-preservation fixture was corrected to query source=text (recognizedText is ink-only) and is covered by this final complete run."
+  },
+  "loop_record": {
+    "recorded_distinct_gradle_builds": 31,
+    "recorded_successful": 14,
+    "recorded_failed": 17,
+    "interpretation": "Deduplicated saved Gradle build IDs, not a count of semantic feature cycles."
+  },
+  "physical_device_validation": false,
+  "native_pdf_output_validation": false,
+  "microphone_codec_validation": false,
+  "prepared_on_device_mlkit_validation": false,
+  "authenticated_two_device_sync": false,
+  "compatible_original_signer_available": false,
+  "installed_app_update_verified": false,
+  "git_committed": false,
+  "github_pushed": false,
+  "private_keys_created_or_included": false,
+  "live_note_or_backend_operations": false,
+  "out_of_scope": [
+    "Remaining nonpriority full-app review findings",
+    "Advanced inserted-image OCR/dewarp",
+    "Durable synchronized OCR result-version/history migration",
+    "Real corpus/native OCR smoke/accuracy gates"
+  ]
+}

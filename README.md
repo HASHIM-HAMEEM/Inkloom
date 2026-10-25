@@ -41,6 +41,10 @@ Use JDK 21 and an Android SDK matching the versions declared by the Gradle proje
 
 ## Validation and release status
 
+The v48 priority app-review repairs are documented in [content safety repairs](docs/CONTENT-SAFETY-v48.md), with source-matching results in [v48 validation](docs/v48-validation.json) and the [verification report](docs/VERIFICATION-v48.md). They cover sync/import/export safety, recording/restore integrity and automatic/batch recognition, including source-revision and claimed-save race fixes. Device/native/live-sync and compatible signing gates remain separate from host verification.
+
+The task builds the preview unsigned for inspection only. A normal preview build on a new machine can generate a different default debug key; restore the original compatible preview signer before producing an installed-app update. Do not uninstall or clear existing notes to bypass signature continuity.
+
 The v47 OCR audit continuation is documented in [OCR audit fixes](docs/OCR-AUDIT-FIXES-v47.md). Its source-matching full host suite completed **587 cases: 579 passed, 8 known native-PDF fixture skips, zero failures and zero errors**. Optimized unsigned preview assembly and instrumentation compilation passed; instrumentation was not executed on a device. See [v47 validation](docs/v47-validation.json) and the [detailed verification report](docs/VERIFICATION-v47.md). This is not a signed installable update or a claim of native OCR accuracy.
 
 Validation files are dated packaging snapshots. Their `git_committed: false` / `github_pushed: false` values describe the time of validation, not the later repository commit/push. Advanced inserted-image OCR, perspective/dewarp and durable synchronized OCR result history remain **reviewed proposals, not implemented features**; see the [remaining OCR review](docs/OCR-REMAINING-REVIEW.md).
@@ -60,6 +64,7 @@ Repository/project identity is **Inkloom**. Existing Android package identifiers
 - [v45 phone Library top-spacing correction](docs/MOBILE-TOP-v45.md)
 - [v46 saving, mobile, OCR and selection quality continuation](docs/QUALITY-v46.md)
 - [v47 audited OCR, handwriting ranking, mixed pages and offline Urdu corrections](docs/OCR-AUDIT-FIXES-v47.md)
+- [v48 priority sync/import/export, recording/restore and recognition safety repairs](docs/CONTENT-SAFETY-v48.md)
 - [Remaining OCR features and staged implementation recommendation — review only](docs/OCR-REMAINING-REVIEW.md)
 - [Inserted-image OCR source review](docs/OCR-IMAGE-SOURCE-REVIEW.md)
 - [OCR result-history migration source review](docs/OCR-HISTORY-SOURCE-REVIEW.md)

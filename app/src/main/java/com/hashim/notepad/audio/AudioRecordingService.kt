@@ -33,10 +33,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 class AudioRecordingService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
+    /** Android dispatches service commands on the main looper; this also protects callback races. */
+    private val commandLock = Any()
     private var repository: NotePadRepository? = null
     private var recordingId: String? = null
     private var notebookId: String? = null
@@ -59,23 +62,27 @@ class AudioRecordingService : Service() {
     private var segmentWrites: Deferred<Unit> = CompletableDeferred<Unit>().apply { complete(Unit) }
 
     private val rollover = Runnable {
-        val id = recordingId ?: return@Runnable
-        val segment = finalizeSegment()
-        if (segment != null) {
-            serviceScope.launch {
-                enqueueSegment(id, segment.name, segment.durationMs)
-                segmentWrites.await()
-                withContext(Dispatchers.Main) {
-                    if (!paused && recordingId != null) startSegment()
+        synchronized(commandLock) {
+            val id = recordingId ?: return@Runnable
+            val segment = finalizeSegment()
+            if (segment != null) {
+                serviceScope.launch {
+                    enqueueSegment(id, segment.name, segment.durationMs)
+                    segmentWrites.await()
+                    withContext(Dispatchers.Main) {
+                        synchronized(commandLock) {
+                            if (!paused && recordingId != null) startSegment()
+                        }
+                    }
                 }
+            } else if (!paused && recordingId != null) {
+                startSegment()
             }
-        } else if (!paused && recordingId != null) {
-            startSegment()
         }
     }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change < 0) pauseForFocusLoss()
+        if (change < 0) handler.post { synchronized(commandLock) { pauseForFocusLoss() } }
     }
 
     override fun onCreate() {
@@ -85,16 +92,18 @@ class AudioRecordingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> beginRecording(
-                intent.getStringExtra(EXTRA_RECORDING_ID).orEmpty(),
-                intent.getStringExtra(EXTRA_NOTEBOOK_ID).orEmpty(),
-                intent.getStringExtra(EXTRA_TITLE).orEmpty(),
-                AudioRecordingQuality.fromStored(intent.getStringExtra(EXTRA_QUALITY)),
-            )
-            ACTION_STOP -> stopRecording()
-            ACTION_PAUSE -> pauseForFocusLoss()
-            ACTION_RESUME -> resumeRecording()
+        synchronized(commandLock) {
+            when (intent?.action) {
+                ACTION_START -> beginRecording(
+                    intent.getStringExtra(EXTRA_RECORDING_ID).orEmpty(),
+                    intent.getStringExtra(EXTRA_NOTEBOOK_ID).orEmpty(),
+                    intent.getStringExtra(EXTRA_TITLE).orEmpty(),
+                    AudioRecordingQuality.fromStored(intent.getStringExtra(EXTRA_QUALITY)),
+                )
+                ACTION_STOP -> stopRecording()
+                ACTION_PAUSE -> pauseForFocusLoss()
+                ACTION_RESUME -> resumeRecording()
+            }
         }
         return START_NOT_STICKY
     }
@@ -102,27 +111,36 @@ class AudioRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        stopping = true
-        handler.removeCallbacks(rollover)
-        val continuousId = recordingId
-        continuousCapture?.stop()
-        continuousCapture = null
-        if (continuousId != null && recorder == null) {
-            serviceScope.launch {
-                segmentWrites.await()
-                repository?.finishAudioRecording(continuousId)
+        synchronized(commandLock) {
+            stopping = true
+            handler.removeCallbacks(rollover)
+            val continuousId = recordingId
+            continuousCapture?.stop()
+            continuousCapture = null
+            if (continuousId != null && recorder == null) {
+                serviceScope.launch {
+                    try {
+                        segmentWrites.await()
+                        repository?.finishAudioRecording(continuousId)
+                    } finally {
+                        releaseSession(continuousId)
+                    }
+                }
+            }
+            if (recorder != null) {
+                val id = recordingId
+                val segment = finalizeSegment()
+                if (id != null) serviceScope.launch {
+                    try {
+                        segment?.let { enqueueSegment(id, it.name, it.durationMs) }
+                        segmentWrites.await()
+                        repository?.finishAudioRecording(id)
+                    } finally {
+                        releaseSession(id)
+                    }
+                }
             }
         }
-        if (recorder != null) {
-            val id = recordingId
-            val segment = finalizeSegment()
-            if (id != null) serviceScope.launch {
-                segment?.let { enqueueSegment(id, it.name, it.durationMs) }
-                segmentWrites.await()
-                repository?.finishAudioRecording(id)
-            }
-        }
-        serviceRecordingId = null
         abandonAudioFocus()
         super.onDestroy()
     }
@@ -133,6 +151,26 @@ class AudioRecordingService : Service() {
             return
         }
         if (recordingId == id && (recorder != null || continuousCapture != null)) return
+        when (appSessionOwner.tryClaim(id, notebook)) {
+            AudioSessionOwner.StartResult.ALREADY_OWNED -> {
+                if (recordingId == id && notebookId == notebook) return
+                reportRecordingError(
+                    id,
+                    "This recording session is already owned by another service transition.",
+                    rollback = true,
+                )
+                return
+            }
+            AudioSessionOwner.StartResult.REJECTED -> {
+                reportRecordingError(
+                    id,
+                    "Another notebook is already recording. Stop that recording before starting a new one.",
+                    rollback = true,
+                )
+                return
+            }
+            AudioSessionOwner.StartResult.CLAIMED -> Unit
+        }
         stopping = false
         fallbackAttempted = false
         recordingId = id
@@ -274,13 +312,16 @@ class AudioRecordingService : Service() {
         val segment = finalizeSegment()
         recordingId = null
         notebookId = null
-        serviceRecordingId = null
         paused = false
         if (id != null) {
             serviceScope.launch {
-                segment?.let { enqueueSegment(id, it.name, it.durationMs) }
-                segmentWrites.await()
-                repository?.finishAudioRecording(id)
+                try {
+                    segment?.let { enqueueSegment(id, it.name, it.durationMs) }
+                    segmentWrites.await()
+                    repository?.finishAudioRecording(id)
+                } finally {
+                    releaseSession(id)
+                }
                 withContext(Dispatchers.Main) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -299,6 +340,11 @@ class AudioRecordingService : Service() {
             previous.await()
             repository?.appendAudioSegment(id, name, durationMs)
         }
+    }
+
+    private fun releaseSession(id: String) {
+        appSessionOwner.release(id)
+        if (serviceRecordingId == id) serviceRecordingId = null
     }
 
     private fun pauseForFocusLoss() {
@@ -431,12 +477,13 @@ class AudioRecordingService : Service() {
         }
     }
 
-    private fun reportRecordingError(id: String, message: String) {
+    private fun reportRecordingError(id: String, message: String, rollback: Boolean = false) {
         Log.e(TAG, "Recording $id: $message")
         sendBroadcast(
             Intent(ACTION_RECORDING_ERROR)
                 .setPackage(packageName)
                 .putExtra(EXTRA_RECORDING_ID, id)
+                .putExtra(EXTRA_ROLLBACK, rollback)
                 .putExtra(EXTRA_ERROR, message),
         )
     }
@@ -452,30 +499,42 @@ class AudioRecordingService : Service() {
         const val EXTRA_TITLE = "recording_title"
         const val EXTRA_QUALITY = "recording_quality"
         const val EXTRA_ERROR = "recording_error"
+        const val EXTRA_ROLLBACK = "rollback_recording"
         private const val CHANNEL_ID = "lecture_recordings"
         private const val NOTIFICATION_ID = 3102
         private const val SEGMENT_LENGTH_MS = AudioRecordingQuality.SEGMENT_LENGTH_MS
         private const val TAG = "AudioRecordingService"
+        private val appSessionOwner = AudioSessionOwner()
         @Volatile private var serviceRecordingId: String? = null
 
         fun cleanupInterruptedFiles(context: android.content.Context) {
             val audioRoot = File(context.filesDir, "audio")
             AudioFileRecovery.deleteInterruptedTempFiles(audioRoot, serviceRecordingId)
-            if (serviceRecordingId == null) {
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            if (serviceRecordingId != null) return
+            val recoveryId = "recovery-${UUID.randomUUID()}"
+            if (appSessionOwner.tryClaim(recoveryId, "recovery") != AudioSessionOwner.StartResult.CLAIMED) return
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
                     val repo = NotePadRepository.get(context.applicationContext)
                     repo.activeAudioRecordings().forEach { recording ->
-                        // Recovery can be queued on launch, then run after a new
-                        // microphone session starts. Never finalize that session.
-                        if (serviceRecordingId != null) return@launch
+                        // Recovery owns the same gate as a live service session. A live start can
+                        // neither replace recovery nor be finalized by a queued old cleanup.
+                        if (appSessionOwner.current()?.recordingId != recoveryId) return@launch
                         val directory = File(audioRoot, recording.id)
                         val stored = recording.segments.toSet()
                         directory.listFiles().orEmpty()
                             .filter { it.isFile && it.extension == "m4a" && it.name !in stored }
                             .sortedBy(File::getName)
-                            .forEach { file -> repo.appendAudioSegment(recording.id, file.name, audioDuration(file)) }
-                        repo.finishAudioRecording(recording.id)
+                            .forEach { file ->
+                                if (appSessionOwner.current()?.recordingId != recoveryId) return@forEach
+                                repo.appendAudioSegment(recording.id, file.name, audioDuration(file))
+                            }
+                        if (appSessionOwner.current()?.recordingId == recoveryId) {
+                            repo.finishAudioRecording(recording.id)
+                        }
                     }
+                } finally {
+                    appSessionOwner.release(recoveryId)
                 }
             }
         }

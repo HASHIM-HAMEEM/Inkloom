@@ -46,6 +46,8 @@ import com.hashim.notepad.data.Notebook
 import com.hashim.notepad.data.Page
 import com.hashim.notepad.data.PageKind
 import com.hashim.notepad.data.SplitPair
+import com.hashim.notepad.export.ExportSourceProtector
+import com.hashim.notepad.export.NoOpExportSourceProtector
 import com.hashim.notepad.recognition.InkRecognizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -68,6 +70,7 @@ internal fun splitPagePosition(
 fun SplitViewScreen(
     repo: NotePadRepository,
     recognizer: InkRecognizer,
+    sourceProtector: ExportSourceProtector = NoOpExportSourceProtector,
     persistScope: CoroutineScope,
     openedNotebookId: String,
     openedPageId: String,
@@ -170,6 +173,7 @@ fun SplitViewScreen(
                     notebookId = selectedNotebook.id,
                     initialPageId = selectedPage,
                     recognizer = recognizer,
+                    sourceProtector = sourceProtector,
                     initialSearchQuery = initialSearchQuery.takeIf { selectedNotebook.id == openedNotebookId },
                     searchTargetPageId = openedPageId.takeIf {
                         !initialSearchQuery.isNullOrBlank() && selectedNotebook.id == openedNotebookId
@@ -187,6 +191,7 @@ fun SplitViewScreen(
                     notebookId = leftNotebook.id,
                     initialPageId = leftPageId,
                     recognizer = recognizer,
+                    sourceProtector = sourceProtector,
                     initialSearchQuery = initialSearchQuery.takeIf { leftNotebook.id == openedNotebookId },
                     searchTargetPageId = openedPageId.takeIf {
                         !initialSearchQuery.isNullOrBlank() && leftNotebook.id == openedNotebookId
@@ -215,6 +220,7 @@ fun SplitViewScreen(
                     notebookId = rightNotebook.id,
                     initialPageId = rightPageId,
                     recognizer = recognizer,
+                    sourceProtector = sourceProtector,
                     initialSearchQuery = initialSearchQuery.takeIf { rightNotebook.id == openedNotebookId },
                     searchTargetPageId = openedPageId.takeIf {
                         !initialSearchQuery.isNullOrBlank() && rightNotebook.id == openedNotebookId
@@ -289,6 +295,7 @@ private fun SplitDocumentPane(
     notebookId: String,
     initialPageId: String?,
     recognizer: InkRecognizer,
+    sourceProtector: ExportSourceProtector,
     modifier: Modifier = Modifier,
     initialSearchQuery: String? = null,
     searchTargetPageId: String? = null,
@@ -338,6 +345,7 @@ private fun SplitDocumentPane(
                 notebookId = notebookId,
                 pageId = page.id,
                 recognizer = recognizer,
+                sourceProtector = sourceProtector,
                 onBack = {
                     if (writePdf) editingPdfPageId = null else onClose()
                 },

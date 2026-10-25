@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.InkHistoryStore
+import com.hashim.notepad.pdf.ImportOwnership
 import com.hashim.notepad.sync.SupabaseHttp.orThrow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +35,9 @@ class SyncEngine(
     private val key: () -> ByteArray?,
     private val transport: SyncJsonTransport = SyncJsonTransport { method, path, token, body, headers ->
         SupabaseHttp.json(method, path, token, body, headers)
+    },
+    private val assetDownload: (path: String, token: String, destination: File) -> HttpResponse = { path, token, destination ->
+        SupabaseHttp.download(path, token, destination)
     },
 ) {
     constructor(context: Context, repo: NotePadRepository, auth: AuthManager, key: () -> ByteArray?) :
@@ -151,17 +155,24 @@ class SyncEngine(
                 val row = rows.getJSONObject(i)
                 val rowCursor = SyncCursor(row.optString("updated_at", SyncEngine.iso(System.currentTimeMillis())), remoteRowId(table, row))
                 // Network work happens before the transaction: holding SQLite's write lock during a
-                // multi-megabyte download stalled every local save (and the UI waiting on it) until it finished.
-                if (table == "assets") prepareAssetFile(row, k, token)
-                // A row and its acknowledgement are one transaction. If decoding/applying throws,
-                // neither the row nor its cursor is committed, so a later run retries this row.
-                db.beginTransaction()
+                // multi-megabyte download stalled every local save (and the UI waiting on it) until finished.
+                val ownership = if (table == "assets") ImportOwnership.acquire(context, row.getString("id")) else null
                 try {
-                    if (applyRemote(table, row, k, token)) total++
-                    setMeta("pull.$table", SyncCursorCodec.encode(rowCursor))
-                    db.setTransactionSuccessful()
+                    val preparedAsset = if (table == "assets") prepareAssetFile(row, k, token) else null
+                    // A row and its acknowledgement are one transaction. If decoding/applying throws,
+                    // neither the row nor its cursor is committed, so a later run retries this row.
+                    db.beginTransaction()
+                    try {
+                        if (applyRemote(table, row, k, token, preparedAsset)) total++
+                        setMeta("pull.$table", SyncCursorCodec.encode(rowCursor))
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
                 } finally {
-                    db.endTransaction()
+                    // Do not let cleanup observe the materialized file as abandoned until its row
+                    // and pull cursor are durable. The DB lock is already closed here.
+                    ownership?.close()
                 }
                 cursor = rowCursor
             }
@@ -230,7 +241,7 @@ class SyncEngine(
 
     /** Returns true when the remote row replaced local state. */
     @androidx.annotation.VisibleForTesting
-    internal fun applyRemote(table: String, r: JSONObject, k: ByteArray, token: String): Boolean {
+    internal fun applyRemote(table: String, r: JSONObject, k: ByteArray, token: String, preparedAsset: File? = null): Boolean {
         // OCR word boxes are derived and device-local; never query or write them through sync.
         if (table == "ocr_words") return false
         val id = remoteRowId(table, r)
@@ -249,7 +260,9 @@ class SyncEngine(
                 if (c.moveToFirst()) Pair(c.getString(0), if (c.isNull(1)) null else c.getLong(1)) else null
             }
             val removedAt = if (r.isNull("audio_removed_at")) null else ms(r.getString("audio_removed_at"))
-            if (localFile != null && assetFileMatches(localFile, r) && cached?.first == str(r, "storage_key") && cached?.second == removedAt) return false
+            val localMatches = if (preparedAsset != null) localFile?.absolutePath == preparedAsset.absolutePath
+                else localFile != null && assetFileMatches(localFile, r)
+            if (localMatches && cached?.first == str(r, "storage_key") && cached?.second == removedAt) return false
         }
         val localStroke = if (table == "stroke_batches") db.rawQuery(
             "select revision,stroke_count,data,updated_at from stroke_batches where page_id = ? and layer = ?",
@@ -376,7 +389,8 @@ class SyncEngine(
             "assets" -> {
                 val storageKey = str(r, "storage_key") ?: return false
                 val expiredAudio = r.optString("kind") == "audio" && !r.isNull("audio_removed_at")
-                val local = if (expiredAudio) localAssetPath(id)?.let(::File) ?: File(assetsDir, "$id.m4a") else prepareAssetFile(r, k, token) ?: return false
+                val local = if (expiredAudio) localAssetPath(id)?.let(::File) ?: File(assetsDir, "$id.m4a")
+                    else preparedAsset ?: prepareAssetFile(r, k, token) ?: return false
                 if (expiredAudio) cv.put("audio_removed_at", ms(r.getString("audio_removed_at"))) else cv.putNull("audio_removed_at")
                 cv.put("id", id); cv.put("kind", r.getString("kind")); cv.put("local_path", local.absolutePath); cv.put("storage_key", storageKey)
                 if (r.optString("kind") == "pdf") pulledPdfAssets += id
@@ -465,12 +479,20 @@ class SyncEngine(
         // ink_timestamps uses its natural composite primary key locally; its deterministic remote id
         // is only a cursor/outbox key and must never be written to SQLite.
         if (table != "ink_timestamps" && !cv.containsKey("id")) cv.put("id", id)
-        // Repair an asset in place: REPLACE can delete dependent rows through foreign-key cascades.
-        if (table != "assets" || db.update(table, cv, "id = ?", arrayOf(id)) == 0) {
-            db.insertWithOnConflict(table, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        }
+        // Update an existing identity in place. SQLite REPLACE deletes the conflicting row first,
+        // which fires ON DELETE CASCADE for notebook/page/recording descendants. Insert only when
+        // the identity is new; a constraint failure then aborts the surrounding row/cursor transaction.
+        if (table != "ink_timestamps") upsertSyncedRow(table, id, cv)
+        else db.insertOrThrow(table, null, cv)
         clearOutbox(table, localKey)
         return true
+    }
+
+    /** Identity-preserving UPSERT compatible with the Android SQLite versions we support. */
+    private fun upsertSyncedRow(table: String, id: String, values: ContentValues) {
+        if (db.update(table, values, "id = ?", arrayOf(id)) == 0) {
+            db.insertOrThrow(table, null, values)
+        }
     }
 
     @androidx.annotation.VisibleForTesting
@@ -491,11 +513,14 @@ class SyncEngine(
         val isImage = kind == "image"
         // The origin device already has audio under audio/<recording-id>. Do not download a duplicate.
         localAssetPath(id)?.let(::File)?.takeIf { assetFileMatches(it, r) }?.let { return it }
-        ASSET_EXTENSIONS.map { File(assetsDir, "$id.$it") }.firstOrNull { assetFileMatches(it, r) }?.let { return it }
-        val encrypted = File(assetsDir, "$id.download")
-        val plain = File(assetsDir, "$id.decrypted")
+        assetsDir.listFiles().orEmpty().firstOrNull {
+            it.name.startsWith("$id.") && it.extension in ASSET_EXTENSIONS && assetFileMatches(it, r)
+        }?.let { return it }
+        val operation = UUID.randomUUID().toString()
+        val encrypted = File(assetsDir, "$id.$operation.download")
+        val plain = File(assetsDir, "$id.$operation.decrypted")
         try {
-            SupabaseHttp.download("/storage/v1/object/assets/$storageKey", token, encrypted).orThrow()
+            assetDownload("/storage/v1/object/assets/$storageKey", token, encrypted).orThrow()
             Crypto.decryptFile(k, encrypted, plain)
             if (!assetFileMatches(plain, r)) throw java.io.IOException("Downloaded asset $id did not match its size/hash")
             val extension = when {
@@ -503,7 +528,11 @@ class SyncEngine(
                 kind == "audio" -> "audio"
                 else -> "pdf"
             }
-            val target = File(assetsDir, "$id.$extension")
+            // Existing paths can be held by an export snapshot. Never replace their bytes: the
+            // new row adopts a new durable path and cleanup later collects unleased old revisions.
+            java.io.FileOutputStream(plain, true).use { it.fd.sync() }
+            val target = File(assetsDir, "$id.$operation.$extension")
+            check(!target.exists()) { "Asset revision destination already exists" }
             if (!plain.renameTo(target)) throw java.io.IOException("Could not store asset $id")
             return target
         } finally {

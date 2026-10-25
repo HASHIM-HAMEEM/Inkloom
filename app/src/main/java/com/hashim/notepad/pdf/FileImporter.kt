@@ -21,13 +21,16 @@ class FileImporter(private val context: Context, private val repo: NotePadReposi
             val asset = staged.promote()
             currentCoroutineContext().ensureActive()
             val id = withContext(NonCancellable) {
-                repo.createFileNotebook(
+                val notebookId = repo.createFileNotebook(
                     title?.trim()?.takeIf(String::isNotEmpty) ?: staged.name.substringBeforeLast('.', staged.name),
                     asset,
                     staged.mimeType,
                     staged.name,
                     folderId,
-                ).also { committed = true }
+                )
+                committed = true
+                staged.release()
+                notebookId
             }
             onProgress(ImportProgress(staged.name, 100))
             return id

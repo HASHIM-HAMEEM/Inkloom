@@ -16,10 +16,10 @@ import kotlinx.coroutines.tasks.await
  * On-device handwriting recognition over our vector strokes via ML Kit Digital Ink.
  * Language tags: "ar", "ur", "en" (model ~20 MB each, downloaded once on demand).
  */
-class InkRecognizer {
+class InkRecognizer : InkRecognitionGateway {
     private val recognizers = HashMap<String, DigitalInkRecognizer>()
 
-    suspend fun ensureModel(language: String): Boolean {
+    override suspend fun ensureModel(language: String): Boolean {
         val model = modelFor(language) ?: return false
         val manager = RemoteModelManager.getInstance()
         if (manager.isModelDownloaded(model).await()) return true
@@ -27,18 +27,18 @@ class InkRecognizer {
         return true
     }
 
-    suspend fun isModelDownloaded(language: String): Boolean {
+    override suspend fun isModelDownloaded(language: String): Boolean {
         val model = modelFor(language) ?: return false
         return RemoteModelManager.getInstance().isModelDownloaded(model).await()
     }
 
     /** Recognises all strokes of a page as one block. Coordinates are page points; [pageWidth]/[pageHeight] help line segmentation. */
-    suspend fun recognizeCandidates(
+    override suspend fun recognizeCandidates(
         strokes: List<Stroke>,
         language: String,
         pageWidth: Float,
         pageHeight: Float,
-        preContext: String = "",
+        preContext: String,
     ): List<InkRecognitionCandidate> {
         if (strokes.isEmpty()) return emptyList()
         val model = modelFor(language) ?: return emptyList()

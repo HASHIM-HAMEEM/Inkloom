@@ -98,6 +98,12 @@ class InkHistoryStore(private val repo: NotePadRepository) {
             record(db, pageId, selected.layer, nextRevision, selected.strokeCount, selected.data, now,
                 source = "restore-result", capturedAt = now, id = resultId, deduplicate = false)
             db.execSQL("insert or ignore into outbox(table_name,row_id) values ('stroke_batches',?)", arrayOf(pageId))
+            // Revoke inference from the displaced ink atomically, before a non-cancellable save
+            // can observe the restored strokes with its old still-valid publication token.
+            db.delete("recognition_revisions", "page_id = ?", arrayOf(pageId))
+            if (db.delete("recognition", "page_id = ? and source = 'ink'", arrayOf(pageId)) > 0) {
+                db.execSQL("insert or ignore into outbox(table_name,row_id) values ('recognition',?)", arrayOf(pageId))
+            }
             db.setTransactionSuccessful()
             selected.copy(id = resultId, revision = nextRevision, updatedAt = now, capturedAt = now, source = "restore-result", restoredAt = null)
         } finally {

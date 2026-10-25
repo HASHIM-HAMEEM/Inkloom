@@ -171,3 +171,22 @@ data class PageImage(
     val updatedAt: Long,
     val localPath: String,
 )
+
+/**
+ * All database-backed content needed to render one page. Captured before PDF work starts so the
+ * renderer never observes a mixture of revisions from separate repository reads.
+ */
+data class PdfExportPageSnapshot(
+    val page: Page,
+    val sourceAsset: Asset?,
+    val images: List<PageImage>,
+    val strokeData: ByteArray?,
+    val textBlocks: List<TextBlock>,
+    val ocrWords: List<OcrWord>,
+)
+
+data class PdfExportSnapshot(
+    val pages: List<PdfExportPageSnapshot>,
+    val marks: List<PdfMark>,
+    val paperColor: String? = null,
+)

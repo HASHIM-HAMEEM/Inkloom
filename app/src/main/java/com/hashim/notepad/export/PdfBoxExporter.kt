@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.Page
+import com.hashim.notepad.data.PdfExportPageSnapshot
+import com.hashim.notepad.data.PdfExportSnapshot
 import com.hashim.notepad.data.PageKind
 import com.hashim.notepad.data.PdfMark
 import com.hashim.notepad.data.TextBlock
@@ -32,7 +34,6 @@ import androidx.ink.strokes.Stroke
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -52,39 +53,72 @@ data class PdfExportOptions(
  * remain real text-markup annotations; the legacy canvas exporter is used by the caller only
  * when PdfBox cannot parse a source document.
  */
-class PdfBoxExporter(private val context: Context, private val repo: NotePadRepository) {
+interface ExportSourceProtector {
+    /** Q02 supplies a registry-backed implementation; ownership spans snapshot file reads and render. */
+    suspend fun <T> withProtectedSources(paths: Set<String>, block: suspend () -> T): T
+}
+
+object NoOpExportSourceProtector : ExportSourceProtector {
+    override suspend fun <T> withProtectedSources(paths: Set<String>, block: suspend () -> T): T = block()
+}
+
+internal fun PdfExportSnapshot.sourceFilePaths(): Set<String> = pages.flatMap { page ->
+    buildList {
+        page.sourceAsset?.localPath?.let(::add)
+        page.images.mapTo(this) { it.localPath }
+    }
+}.filter(String::isNotBlank).toSet()
+
+class PdfBoxExporter(
+    private val context: Context,
+    private val repo: NotePadRepository,
+    private val sourceProtector: ExportSourceProtector = NoOpExportSourceProtector,
+) {
     suspend fun exportNotebook(
         notebookId: String,
         title: String,
         options: PdfExportOptions = PdfExportOptions(),
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
+        val snapshot = repo.pdfExportSnapshot(notebookId)
+        sourceProtector.withProtectedSources(snapshot.sourceFilePaths()) {
+            exportSnapshot(snapshot, title, options, onProgress)
+        }
+    }
+
+    private suspend fun exportSnapshot(
+        snapshot: PdfExportSnapshot,
+        title: String,
+        options: PdfExportOptions,
+        onProgress: (Int, Int) -> Unit,
+    ): File {
         PDFBoxResourceLoader.init(context.applicationContext)
-        val allPages = repo.pages(notebookId).first()
-        val pagePlan = planPdfExportPages(allPages, options.pageRange)
-        val pages = pagePlan.map { it.page }
-        val marks = repo.pdfMarks(notebookId).first()
+        val pagePlan = planPdfExportPages(snapshot.pages.map { it.page }, options.pageRange)
+        val pagesById = snapshot.pages.associateBy { it.page.id }
+        val marks = snapshot.marks
         val sources = HashMap<String, PDDocument>()
+        val outputFiles = allocatePdfOutputFiles(File(context.cacheDir, "exports"), title)
         val output = PDDocument()
-        var temporaryOutput: File? = null
         try {
-            pages.forEachIndexed { pageOffset, page ->
+            pagePlan.forEachIndexed { pageOffset, planned ->
                 currentCoroutineContext().ensureActive()
+                val pageSnapshot = pagesById[planned.page.id] ?: error("Missing export page snapshot")
+                val page = pageSnapshot.page
                 val target: PDPage
-                if (page.kind == PageKind.PDF && page.assetId != null) {
-                    val asset = repo.asset(page.assetId) ?: error("Missing PDF asset")
+                if (page.kind == PageKind.PDF) {
+                    val asset = pageSnapshot.sourceAsset ?: error("Missing PDF asset")
                     val source = sources.getOrPut(asset.id) { PDDocument.load(File(asset.localPath)) }
                     target = output.importPage(source.getPage(page.pdfPageIndex ?: 0))
                 } else {
                     target = PDPage(PDRectangle(page.widthPt, page.heightPt))
                     output.addPage(target)
                 }
-                target.rotation = pagePlan[pageOffset].page.rotation
+                target.rotation = planned.page.rotation
                 if (page.kind != PageKind.PDF) drawTemplate(output, target, page)
                 if (options.includeInk || options.includeImages || options.includeText || options.flattenMarks) {
-                    drawLocalContent(output, target, page, options, marks.filter { it.pageId == page.id && !it.deleted })
+                    drawLocalContent(output, target, pageSnapshot, options, marks.filter { it.pageId == page.id && !it.deleted })
                 }
-                if (options.includeText) drawOcrText(output, target, page)
+                if (options.includeText) drawOcrText(output, target, pageSnapshot)
                 val pageMarks = marks.filter { it.pageId == page.id && !it.deleted }
                 if (options.includeMarks && !options.flattenMarks && pageMarks.isNotEmpty()) {
                     val annotations = target.annotations
@@ -115,19 +149,15 @@ class PdfBoxExporter(private val context: Context, private val repo: NotePadRepo
                         annotations.add(annotation)
                     }
                 }
-                onProgress(pageOffset + 1, pages.size)
+                onProgress(pageOffset + 1, pagePlan.size)
             }
-            val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val safe = title.replace(Regex("[^\\p{L}\\p{N} _-]"), "_").ifBlank { "notebook" }
-            val result = File(outDir, "$safe.pdf")
-            val temporary = File(outDir, "$safe.pdf.part").also { temporaryOutput = it }
-            temporary.delete()
-            output.save(temporary)
+            output.save(outputFiles.temporary)
             currentCoroutineContext().ensureActive()
-            check(temporary.renameTo(result)) { "Could not commit export" }
-            result
+            check(outputFiles.temporary.renameTo(outputFiles.result)) { "Could not commit export" }
+            return outputFiles.result
         } finally {
-            temporaryOutput?.takeIf(File::exists)?.delete()
+            outputFiles.temporary.delete()
+            if (!outputFiles.result.exists()) outputFiles.result.delete()
             output.close()
             sources.values.forEach { it.close() }
         }
@@ -136,20 +166,21 @@ class PdfBoxExporter(private val context: Context, private val repo: NotePadRepo
     private suspend fun drawLocalContent(
         document: PDDocument,
         page: PDPage,
-        model: Page,
+        model: PdfExportPageSnapshot,
         options: PdfExportOptions,
         marks: List<PdfMark>,
     ) {
+        val pageModel = model.page
         PDPageContentStream(document, page, PDPageContentStream.AppendMode.APPEND, true, true).use { stream ->
             if (options.includeImages) {
-                repo.pageImages(model.id).first().forEach { image ->
+                model.images.forEach { image ->
                     currentCoroutineContext().ensureActive()
                     runCatching {
                         val xObject = PDImageXObject.createFromFileByContent(File(image.localPath), document)
                         stream.drawImage(
                             xObject,
                             image.xPt,
-                            model.heightPt - image.yPt - image.hPt,
+                            pageModel.heightPt - image.yPt - image.hPt,
                             image.wPt,
                             image.hPt,
                         )
@@ -157,13 +188,13 @@ class PdfBoxExporter(private val context: Context, private val repo: NotePadRepo
                 }
             }
             if (options.includeInk) {
-                repo.loadStrokes(model.id)?.let { bytes ->
+                model.strokeData?.let { bytes ->
                     runCatching { StrokeStore.decode(bytes) }.getOrDefault(emptyList()).forEach { stroke ->
-                        drawStroke(stream, stroke, model.heightPt)
+                        drawStroke(stream, stroke, pageModel.heightPt)
                     }
                 }
             }
-            if (options.includeText) drawTextBlocks(document, stream, model)
+            if (options.includeText) drawTextBlocks(document, stream, pageModel, model.textBlocks)
             if (options.flattenMarks && options.includeMarks) marks.forEach { mark ->
                 stream.saveGraphicsState()
                 val red = android.graphics.Color.red(mark.colorArgb) / 255f
@@ -243,8 +274,12 @@ class PdfBoxExporter(private val context: Context, private val repo: NotePadRepo
         stream.restoreGraphicsState()
     }
 
-    private suspend fun drawTextBlocks(document: PDDocument, stream: PDPageContentStream, page: Page) {
-        val blocks = repo.textBlocks(page.id).first()
+    private suspend fun drawTextBlocks(
+        document: PDDocument,
+        stream: PDPageContentStream,
+        page: Page,
+        blocks: List<com.hashim.notepad.data.TextBlock>,
+    ) {
         blocks.forEach { block ->
             val fontAsset = if (block.content.any { it in "ٹڈڑںھہ" }) {
                 "fonts/NotoNastaliqUrdu.ttf"
@@ -264,8 +299,9 @@ class PdfBoxExporter(private val context: Context, private val repo: NotePadRepo
         }
     }
 
-    private suspend fun drawOcrText(document: PDDocument, page: PDPage, model: Page) {
-        val words = repo.ocrWords(model.id)
+    private suspend fun drawOcrText(document: PDDocument, page: PDPage, model: PdfExportPageSnapshot) {
+        val words = model.ocrWords
+        val pageModel = model.page
         if (words.isEmpty()) return
         context.assets.open("fonts/NotoNaskhArabic.ttf").use { input ->
             val font = PDType0Font.load(document, input, true)
@@ -280,7 +316,7 @@ class PdfBoxExporter(private val context: Context, private val repo: NotePadRepo
                     stream.beginText()
                     try {
                         stream.setFont(font, (word.bottom - word.top).coerceAtLeast(1f))
-                        stream.newLineAtOffset(word.left, model.heightPt - word.bottom)
+                        stream.newLineAtOffset(word.left, pageModel.heightPt - word.bottom)
                         stream.showText(pdfTextLayerOrder(sanitizedText))
                     } finally {
                         stream.endText()

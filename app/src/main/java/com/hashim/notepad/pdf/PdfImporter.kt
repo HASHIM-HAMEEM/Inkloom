@@ -44,10 +44,14 @@ class PdfImporter(private val context: Context, private val repo: NotePadReposit
             val asset = staged.promote().copy(pageCount = sizes.size)
             val notebookId = withContext(NonCancellable) {
                 if (!password.isNullOrEmpty()) PdfPasswordVault(context).save(asset.id, password)
-                repo.createPdfNotebook(
+                val id = repo.createPdfNotebook(
                     title?.trim()?.takeIf(String::isNotEmpty) ?: staged.name.removeSuffix(".pdf").removeSuffix(".PDF"),
                     asset, sizes, folderId,
-                ).also { committed = true }
+                )
+                // The file is protected until the asset/page rows are durable.
+                committed = true
+                staged.release()
+                id
             }
             onProgress(ImportProgress(staged.name, 70))
             indexTextLayer(notebookId, File(asset.localPath), staged.name, onProgress)
