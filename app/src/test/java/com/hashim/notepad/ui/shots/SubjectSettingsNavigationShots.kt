@@ -31,6 +31,11 @@ abstract class SubjectSettingsNavigationBase : RealAppShotsBase() {
         settle()
     }
     private fun ComposeContentTestRule.subjectActions(name: String) {
+        // Virtual frame settling does not guarantee that the SQLite/Flow subject load has arrived.
+        waitUntil(20_000) {
+            onAllNodes(hasText(name) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+                .fetchSemanticsNodes().size == 1
+        }
         subject(name).performTouchInput { longClick() }
         awaitText("Subject actions")
     }
@@ -63,6 +68,7 @@ abstract class SubjectSettingsNavigationBase : RealAppShotsBase() {
         val before = runBlocking { repo.notebooks().first().filter { it.folderId == id } }
         val pageIds = runBlocking { before.flatMap { repo.pages(it.id).first().map { page -> page.id } } }
         app()
+        waitUntil(20_000) { runCatching { subject("Science").fetchSemanticsNode() }.isSuccess }
         subject("Science").performClick(); settle()
         tapDesc("Manage subject Science")
         awaitText("Subject actions")

@@ -81,6 +81,21 @@ class PdfSelectionGeometryTest {
     }
 
     @Test
+    fun mixedDirectionEndpointsStayOnEachClusterVisualEdge() {
+        val layer = PdfGeometryTextLayer(
+            text = "aب",
+            characters = listOf(
+                GeometryTextChar("a", 0, 1, PdfTextRect(100f, 0f, 110f, 12f), listOf(0), 0),
+                GeometryTextChar("ب", 1, 2, PdfTextRect(70f, 0f, 90f, 12f), listOf(1), 0),
+            ),
+        )
+
+        assertEquals(100f, requireNotNull(layer.boundaryForOffset(0, start = true)).x, 0f)
+        assertEquals(70f, requireNotNull(layer.boundaryForOffset(2, start = false)).x, 0f)
+        assertTrue(requireNotNull(layer.boundaryForOffset(2, start = false)).isRtl)
+    }
+
+    @Test
     fun crossingKeepsTheOppositeEndpointFixed() {
         val startHandle = PdfSelectionHandle.START
         assertEquals(

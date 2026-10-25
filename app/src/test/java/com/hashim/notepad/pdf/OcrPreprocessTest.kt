@@ -54,4 +54,18 @@ class OcrPreprocessTest {
         val lum = IntArray(400 * 420) { 255 }
         assertEquals(0f, OcrPreprocess.plan(lum, 400, 420).skewDegrees)
     }
+
+    @Test
+    fun deskewTransformPadsNonSquareInputForBothDirections() {
+        listOf(-2.25f, 2.25f).forEach { skew ->
+            val transform = OcrPreprocess.deskewTransform(320, 180, skew)
+            assertTrue(transform.processedWidth >= 320)
+            assertTrue(transform.processedHeight >= 180)
+            val corners = listOf(
+                OcrPoint(0f, 0f), OcrPoint(320f, 0f), OcrPoint(320f, 180f), OcrPoint(0f, 180f),
+            ).map(transform.originalToProcessed::map)
+            assertTrue(corners.all { it.x in 0f..transform.processedWidth.toFloat() })
+            assertTrue(corners.all { it.y in 0f..transform.processedHeight.toFloat() })
+        }
+    }
 }

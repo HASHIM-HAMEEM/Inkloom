@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -81,7 +83,11 @@ fun SearchScreen(
     showBack: Boolean = true,
 ) {
     val t = NotePadTheme.tokens
-    val wide = !showBack
+    // `showBack` is false only for the expanded sidebar shell. Medium drawer-backed windows still
+    // need the larger search hierarchy; only an actual <600dp window gets the phone treatment.
+    val widthDp = LocalConfiguration.current.screenWidthDp
+    val phoneWindow = isPhoneWindow(widthDp)
+    val wide = !phoneWindow
     var query by rememberSaveable { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var resultQuery by remember { mutableStateOf("") }
@@ -99,7 +105,7 @@ fun SearchScreen(
     val groups = remember(shown) { shown.groupBy { it.notebookId }.values.toList() }
     val counts = remember(hits) { SearchFilter.entries.associateWith { f -> hits.count(f::accepts) } }
 
-    Column(Modifier.fillMaxSize().background(t.bg), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().background(t.bg).imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(
             Modifier.statusBarsPadding().widthIn(max = 760.dp).fillMaxWidth()
                 .padding(start = if (wide) 28.dp else 12.dp, end = if (wide) 28.dp else 16.dp, top = if (wide) 40.dp else 8.dp),
@@ -126,7 +132,7 @@ fun SearchScreen(
             }
             if (hits.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(start = if (showBack) 52.dp else 0.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(start = if (showBack && phoneWindow) 52.dp else 0.dp)) {
                     items(SearchFilter.entries.filter { it == SearchFilter.All || (counts[it] ?: 0) > 0 }) { f ->
                         AppChip(f.label, selected = filter == f, onClick = { filter = f }, count = counts[f])
                     }

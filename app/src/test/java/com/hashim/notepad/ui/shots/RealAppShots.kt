@@ -115,6 +115,9 @@ abstract class RealAppShotsBase {
     }
 
     protected fun ComposeContentTestRule.tap(text: String) {
+        waitUntil(timeoutMillis = 20_000) {
+            onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
         onAllNodesWithText(text, useUnmergedTree = true).onFirst().performClick()
         if (text == "Cell Biology") {
             waitUntil(timeoutMillis = 20_000) {

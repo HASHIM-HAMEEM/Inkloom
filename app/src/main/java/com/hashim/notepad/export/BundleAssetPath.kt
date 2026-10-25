@@ -32,6 +32,17 @@ internal object BundleAssetPath {
         return destination
     }
 
+    /**
+     * Returns the local destination for an archive asset ID without interpreting the ID as a
+     * path. IDs remain unchanged in the imported rows; only their local filename is derived here.
+     */
+    fun destinationForId(assetDir: File, assetId: String): File {
+        require(assetId.isNotBlank()) { "Empty asset ID" }
+        require(assetId.none { it == '/' || it == '\\' }) { "Unsafe asset ID: $assetId" }
+        require(assetId.none(Char::isISOControl)) { "Unsafe asset ID: $assetId" }
+        return destination(assetDir, "assets/bundle-$assetId.bin")
+    }
+
     private fun isPortableAbsolute(path: String): Boolean =
         path.startsWith('/') ||
             (path.length >= 3 && path[0].isLetter() && path[1] == ':' && path[2] == '/')

@@ -1,0 +1,28 @@
+{
+  "version": 47,
+  "models": [
+    {
+      "code": "eng",
+      "bytes": 4113088,
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+      "source": "unchanged transferred v43 bundled asset",
+      "license": "Apache-2.0"
+    },
+    {
+      "code": "ara",
+      "bytes": 1432056,
+      "sha256": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729",
+      "source": "unchanged transferred v43 bundled asset",
+      "license": "Apache-2.0"
+    },
+    {
+      "code": "urd",
+      "bytes": 7994323,
+      "sha256": "65af3f6e50a3c3df15d7b405aab5d467e53433207745c8f5be5b8ff1a58a67c8",
+      "source": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/urd.traineddata",
+      "license": "Apache-2.0"
+    }
+  ],
+  "license_source": "https://github.com/tesseract-ocr/tessdata_best",
+  "runtime_checks": "OcrModelFiles validates pinned size and SHA-256 before atomic activation"
+}

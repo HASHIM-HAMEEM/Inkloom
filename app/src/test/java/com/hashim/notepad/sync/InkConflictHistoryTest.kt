@@ -6,6 +6,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hashim.notepad.data.InkHistoryStore
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.data.PageKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -114,5 +118,21 @@ class InkConflictHistoryTest {
         val count = db.rawQuery("select count(*) from ink_history where id = ?", arrayOf("remote-id")).use { it.moveToFirst(); it.getInt(0) }
         assertEquals(1, count)
         assertEquals(4, store.revisions(page, 20).first { it.id == "remote-id" }.layer)
+    }
+
+    @Test fun concurrentLayerReplacementsRetainEveryCommittedPriorVersion() = runBlocking {
+        val page = repo.addPage(repo.createNotebook("concurrent-local", null), PageKind.BLANK)
+        val snapshots = (0 until 8).map { index -> byteArrayOf(index.toByte(), (index + 10).toByte()) }
+        coroutineScope {
+            snapshots.map { bytes -> async(Dispatchers.Default) { repo.saveStrokes(page, bytes, bytes.size, layer = 4) } }.awaitAll()
+        }
+
+        val history = InkHistoryStore(repo).revisions(page, 50)
+        val historicalBytes = history.filter { it.layer == 4 }.map { it.data.toList() }.toSet()
+        val current = requireNotNull(repo.loadStrokes(page, layer = 4)).toList()
+        // No explicit generation was supplied: simultaneous legacy writers commit in lock
+        // acquisition order, not coroutine launch order. Every payload must remain recoverable.
+        assertEquals(snapshots.map { it.toList() }.toSet(), historicalBytes + setOf(current))
+        assertEquals(snapshots.size - 1, historicalBytes.size)
     }
 }

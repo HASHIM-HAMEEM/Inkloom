@@ -1,0 +1,201 @@
+{
+  "status": "PARTIAL: phone fix verified at host level; physical device and compatible signer unavailable",
+  "created_utc": "2026-10-24T13:05:03.658204+00:00",
+  "base_commit": "7c28a82f1ad50d97afceba0f7cf5bc4bc41f7499",
+  "branch": "local/v45-mobile-top",
+  "version_code": 45,
+  "version_name": "0.19.0-mobiletop1",
+  "package": "com.hashim.notepad.fullpreview",
+  "host_suite": {
+    "tests": 485,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 477
+  },
+  "mobile_inset_tests": {
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "preserved_copy_selection_tests": {
+    "tests": 50,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "responsive_cases_in_final_suite": [
+    {
+      "case": "com.hashim.notepad.ui.LibraryDragStateTest.edgeScrollReversesForRtl",
+      "skipped": false,
+      "failure": false
+    },
+    {
+      "case": "com.hashim.notepad.ui.shots.LibraryMobileTopSmallPhoneRegressionShots.populatedListAt360dpKeepsSingleInsetTitleAndRowsReachable",
+      "skipped": false,
+      "failure": false
+    },
+    {
+      "case": "com.hashim.notepad.ui.shots.LibraryPhoneRtlShots.library_rtl",
+      "skipped": false,
+      "failure": false
+    },
+    {
+      "case": "com.hashim.notepad.ui.shots.LibraryPhoneShots.large_font",
+      "skipped": false,
+      "failure": false
+    },
+    {
+      "case": "com.hashim.notepad.ui.shots.LibrarySmallPhoneShots.library_small",
+      "skipped": false,
+      "failure": false
+    },
+    {
+      "case": "com.hashim.notepad.ui.shots.LibraryTabletRtlShots.library_rtl",
+      "skipped": false,
+      "failure": false
+    },
+    {
+      "case": "com.hashim.notepad.ui.shots.ModernMediumWindowShots.mediumWindowHasNavigationRatherThanAnInaccessibleSidebarGap",
+      "skipped": false,
+      "failure": false
+    },
+    {
+      "case": "com.hashim.notepad.ui.shots.RealSmallPhoneShots.library_small",
+      "skipped": false,
+      "failure": false
+    }
+  ],
+  "tablet_comparison": {
+    "tablet_library_light.png": {
+      "full_screenshot_pixel_identical": false,
+      "dimensions": [
+        2560,
+        1600
+      ],
+      "regions": {
+        "title_search_and_top_chrome": {
+          "bounds": [
+            0,
+            0,
+            2560,
+            190
+          ],
+          "pixel_identical": true,
+          "rgb_difference_bounds": null
+        },
+        "sidebar_navigation": {
+          "bounds": [
+            0,
+            0,
+            528,
+            700
+          ],
+          "pixel_identical": true,
+          "rgb_difference_bounds": null
+        },
+        "library_section_sort_and_view": {
+          "bounds": [
+            528,
+            330,
+            2560,
+            445
+          ],
+          "pixel_identical": true,
+          "rgb_difference_bounds": null
+        }
+      }
+    },
+    "tablet_library_dark.png": {
+      "full_screenshot_pixel_identical": false,
+      "dimensions": [
+        2560,
+        1600
+      ],
+      "regions": {
+        "title_search_and_top_chrome": {
+          "bounds": [
+            0,
+            0,
+            2560,
+            190
+          ],
+          "pixel_identical": true,
+          "rgb_difference_bounds": null
+        },
+        "sidebar_navigation": {
+          "bounds": [
+            0,
+            0,
+            528,
+            700
+          ],
+          "pixel_identical": true,
+          "rgb_difference_bounds": null
+        },
+        "library_section_sort_and_view": {
+          "bounds": [
+            528,
+            330,
+            2560,
+            445
+          ],
+          "pixel_identical": true,
+          "rgb_difference_bounds": null
+        }
+      }
+    }
+  },
+  "tablet_comparison_limit": "Exact equality in fixed chrome regions only; full screenshots differ in seeded subject tie ordering and asynchronous note-cover loading",
+  "phone_metrics": {
+    "normal_411": {
+      "before_px": 211,
+      "after_px": 127,
+      "expected_px": 126,
+      "density": 2.625
+    },
+    "cutout_411": {
+      "before_px": 295,
+      "after_px": 211,
+      "expected_px": 210,
+      "density": 2.625
+    },
+    "list_360": {
+      "before_px": 160,
+      "after_px": 96,
+      "expected_px": 96,
+      "density": 2.0
+    }
+  },
+  "preview_assembly": "PASS, task-only unsigned inspection",
+  "native_qa_instrumentation_compilation": "PASS, not executed on a device",
+  "apk_inspection": {
+    "package": "com.hashim.notepad.fullpreview",
+    "version_code": 45,
+    "version_name": "0.19.0-mobiletop1",
+    "abis": [
+      "arm64-v8a"
+    ],
+    "size_bytes": 36397773,
+    "sha256": "cca39e0cd4b58c47008a45dbc450e9e44ff30d7658b83ae21e364a067069f62a",
+    "zip_crc_ok": true,
+    "zip_alignment_16kb": true,
+    "signature": "UNSIGNED",
+    "compatible_update_verified": false,
+    "distributed": false
+  },
+  "review": "Independent critic approved M1-M4 host evidence; responsive/full/build results subsequently recorded from final suite",
+  "test_recoveries": [
+    "Merged clickable drawer item semantics",
+    "Mobile search field/back instead of tablet-only Search heading"
+  ],
+  "deep_header_collapse_tested_by_new_case": false,
+  "physical_device_validation": false,
+  "compatible_preview_signer_available": false,
+  "local_sync_configuration_restored": false,
+  "git_committed": false,
+  "github_pushed": false,
+  "private_keys_created_or_included": false,
+  "live_note_or_backend_operations": false
+}

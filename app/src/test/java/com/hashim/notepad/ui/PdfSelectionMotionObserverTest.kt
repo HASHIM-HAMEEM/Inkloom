@@ -84,4 +84,55 @@ class PdfSelectionMotionObserverTest {
             assertEquals(PdfSelectionGesturePhase.CANCELED, tracker.phase)
         }
     }
+
+    @Test fun fingerAndStylusNativeCancelNeverInvokesTapPolicy() {
+        listOf(MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_STYLUS).forEach { tool ->
+            val tracker = PdfSelectionGestureTracker()
+            var tapAttempts = 0
+            fun observe(event: MotionEvent) {
+                try {
+                    val phase = observePdfSelectionMotion(event, tracker, {}, {})
+                    if (phase == PdfSelectionGesturePhase.TAP) tapAttempts++
+                } finally {
+                    event.recycle()
+                }
+            }
+
+            observe(motion(MotionEvent.ACTION_DOWN, 100L, 60f, tool))
+            observe(motion(MotionEvent.ACTION_CANCEL, 200L, 60f, tool))
+
+            assertEquals(PdfSelectionGesturePhase.CANCELED, tracker.phase)
+            assertEquals(0, tapAttempts)
+            assertFalse(
+                PdfSelectionInputPolicy.entersWritingOnTap(
+                    tracker.pointerType,
+                    tracker.phase,
+                    hasSelection = false,
+                ),
+            )
+        }
+    }
+
+    @Test fun nativeSecondPointerCancelsWithoutReleaseOrTap() {
+        val tracker = PdfSelectionGestureTracker()
+        var canceled = 0
+        val down = motion(MotionEvent.ACTION_DOWN, 100L, 60f, MotionEvent.TOOL_TYPE_FINGER)
+        val pointerDown = motion(
+            MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            200L,
+            64f,
+            MotionEvent.TOOL_TYPE_FINGER,
+        )
+        try {
+            observePdfSelectionMotion(down, tracker, {}, { canceled++ })
+            observePdfSelectionMotion(pointerDown, tracker, {}, { canceled++ })
+        } finally {
+            down.recycle()
+            pointerDown.recycle()
+        }
+
+        assertEquals(1, canceled)
+        assertEquals(PdfSelectionGesturePhase.CANCELED, tracker.phase)
+        assertFalse(tracker.nativeReleaseObserved)
+    }
 }

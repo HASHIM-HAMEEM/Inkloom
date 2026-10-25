@@ -47,6 +47,7 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
     internal val helper = NotePadDb(context.applicationContext ?: context, databaseName)
     internal fun changed() = notifyChanged()
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val saveStates = SaveStateTracker()
 
     private fun notifyChanged() { changes.tryEmit(Unit) }
 
@@ -56,8 +57,18 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         onLocalChange?.invoke()
     }
 
+    private fun markInTransaction(db: SQLiteDatabase, table: String, rowId: String) {
+        db.execSQL("insert or ignore into outbox(table_name, row_id) values (?, ?)", arrayOf(table, rowId))
+    }
+
     /** Set by the sync layer to schedule a push after local edits. */
     @Volatile var onLocalChange: (() -> Unit)? = null
+
+    /** Per-page state for the editor and save indicator; Saved follows a committed SQLite transaction. */
+    fun saveState(pageId: String): kotlinx.coroutines.flow.StateFlow<SaveState> = saveStates.state(pageId)
+
+    /** Call before debounce captures a new editor snapshot. The returned generation belongs to that snapshot. */
+    fun markDirty(pageId: String): Long = saveStates.markDirty(pageId)
 
     companion object {
         @Volatile private var instance: NotePadRepository? = null
@@ -700,37 +711,48 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         mark("text_blocks", id); indexTextBlocks(pageId); notifyChanged(); id
     }
 
-    suspend fun replacePageTextBlocks(pageId: String, blocks: List<TextBlock>) = withContext(Dispatchers.IO) {
+    suspend fun replacePageTextBlocks(pageId: String, blocks: List<TextBlock>, generation: Long? = null): Boolean = withContext(Dispatchers.IO) {
         val db = helper.writableDatabase
         val now = System.currentTimeMillis()
         val retainedIds = blocks.mapTo(hashSetOf()) { it.id }
-        db.beginTransaction()
         try {
-            val removedIds = db.rawQuery(
-                "select id from text_blocks where page_id = ? and deleted_at is null",
-                arrayOf(pageId),
-            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) }.filterNot(retainedIds::contains) }
-            removedIds.forEach { id ->
-                db.update("text_blocks", ContentValues().apply { put("deleted_at", now); put("updated_at", now) }, "id = ?", arrayOf(id))
-                mark("text_blocks", id)
+            val saveGeneration = generation?.let { saveStates.begin(pageId, it) }
+            val applied = saveStates.withSerializedWrite(pageId, generation) {
+                db.beginTransaction()
+                try {
+                    val removedIds = db.rawQuery(
+                        "select id from text_blocks where page_id = ? and deleted_at is null",
+                        arrayOf(pageId),
+                    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) }.filterNot(retainedIds::contains) }
+                    removedIds.forEach { id ->
+                        db.update("text_blocks", ContentValues().apply { put("deleted_at", now); put("updated_at", now) }, "id = ?", arrayOf(id))
+                        markInTransaction(db, "text_blocks", id)
+                    }
+                    blocks.forEach { block ->
+                        db.insertWithOnConflict("text_blocks", null, ContentValues().apply {
+                            put("id", block.id); put("page_id", pageId); put("x_pt", block.xPt); put("y_pt", block.yPt)
+                            put("w_pt", block.wPt); put("direction", block.direction); put("content", block.content)
+                            put("font_size_pt", block.fontSizePt)
+                            if (block.colorArgb == null) putNull("color_argb") else put("color_argb", block.colorArgb)
+                            put("rotation_degrees", block.rotationDegrees)
+                            putNull("deleted_at"); put("updated_at", now)
+                        }, SQLiteDatabase.CONFLICT_REPLACE)
+                        markInTransaction(db, "text_blocks", block.id)
+                    }
+                    indexTextBlocks(pageId)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
             }
-            blocks.forEach { block ->
-                db.insertWithOnConflict("text_blocks", null, ContentValues().apply {
-                    put("id", block.id); put("page_id", pageId); put("x_pt", block.xPt); put("y_pt", block.yPt)
-                    put("w_pt", block.wPt); put("direction", block.direction); put("content", block.content)
-                    put("font_size_pt", block.fontSizePt)
-                    if (block.colorArgb == null) putNull("color_argb") else put("color_argb", block.colorArgb)
-                    put("rotation_degrees", block.rotationDegrees)
-                    putNull("deleted_at"); put("updated_at", now)
-                }, SQLiteDatabase.CONFLICT_REPLACE)
-                mark("text_blocks", block.id)
-            }
-            indexTextBlocks(pageId)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            if (applied == null) return@withContext false
+            if (saveGeneration != null) saveStates.success(pageId, saveGeneration)
+        } catch (failure: Throwable) {
+            generation?.let { saveStates.failure(pageId, it, failure) }
+            throw failure
         }
         notifyChanged()
+        true
     }
 
     suspend fun updateTextBlock(
@@ -1411,39 +1433,53 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
             PageImage(imageId, pageId, asset.id, xPt, yPt, wPt, hPt, now, asset.localPath)
         }
 
-    suspend fun savePageImages(pageId: String, images: List<PageImage>) = withContext(Dispatchers.IO) {
+    suspend fun savePageImages(pageId: String, images: List<PageImage>, generation: Long? = null): SaveWriteResult = withContext(Dispatchers.IO) {
         val db = helper.writableDatabase
         val now = System.currentTimeMillis()
         val notebookId = db.rawQuery(
             "select notebook_id from pages where id = ? and deleted_at is null",
             arrayOf(pageId),
-        ).use { if (it.moveToFirst()) it.getString(0) else return@withContext }
+        ).use { if (it.moveToFirst()) it.getString(0) else return@withContext SaveWriteResult(pageId, generation ?: 0L, applied = false) }
+        val saveGeneration = saveStates.begin(pageId, generation)
         val saved = images.filter { it.pageId == pageId }
         val savedIds = saved.mapTo(HashSet()) { it.id }
-        db.beginTransaction()
         try {
-            db.rawQuery("select id from page_images where page_id = ? and deleted_at is null", arrayOf(pageId)).use { c ->
-                val removed = buildList { while (c.moveToNext()) if (c.getString(0) !in savedIds) add(c.getString(0)) }
-                removed.forEach { id ->
-                    db.update("page_images", ContentValues().apply { put("deleted_at", now); put("updated_at", now) }, "id = ?", arrayOf(id))
-                    mark("page_images", id)
+            val applied = saveStates.withSerializedWrite(pageId, generation) {
+                db.beginTransaction()
+                try {
+                    db.rawQuery("select id from page_images where page_id = ? and deleted_at is null", arrayOf(pageId)).use { c ->
+                        val removed = buildList { while (c.moveToNext()) if (c.getString(0) !in savedIds) add(c.getString(0)) }
+                        removed.forEach { id ->
+                            db.update("page_images", ContentValues().apply { put("deleted_at", now); put("updated_at", now) }, "id = ?", arrayOf(id))
+                            markInTransaction(db, "page_images", id)
+                        }
+                    }
+                    saved.forEach { image ->
+                        db.insertWithOnConflict("page_images", null, ContentValues().apply {
+                            put("id", image.id); put("page_id", pageId); put("asset_id", image.assetId)
+                            put("x_pt", image.xPt); put("y_pt", image.yPt); put("w_pt", image.wPt); put("h_pt", image.hPt)
+                            put("updated_at", now); putNull("deleted_at")
+                        }, SQLiteDatabase.CONFLICT_REPLACE)
+                        markInTransaction(db, "page_images", image.id)
+                    }
+                    require(db.update("pages", ContentValues().apply { put("updated_at", now) }, "id = ?", arrayOf(pageId)) == 1) {
+                        "Page disappeared while saving images"
+                    }
+                    touchNotebook(notebookId, now)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
                 }
             }
-            saved.forEach { image ->
-                db.insertWithOnConflict("page_images", null, ContentValues().apply {
-                    put("id", image.id); put("page_id", pageId); put("asset_id", image.assetId)
-                    put("x_pt", image.xPt); put("y_pt", image.yPt); put("w_pt", image.wPt); put("h_pt", image.hPt)
-                    put("updated_at", now); putNull("deleted_at")
-                }, SQLiteDatabase.CONFLICT_REPLACE)
-                mark("page_images", image.id)
-            }
-            db.update("pages", ContentValues().apply { put("updated_at", now) }, "id = ?", arrayOf(pageId))
-            touchNotebook(notebookId, now)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            if (applied == null) return@withContext SaveWriteResult(pageId, saveGeneration, applied = false)
+        } catch (failure: Throwable) {
+            saveStates.failure(pageId, saveGeneration, failure)
+            throw failure
         }
+        saveStates.success(pageId, saveGeneration)
+        runCatching { onLocalChange?.invoke() }
         notifyChanged()
+        SaveWriteResult(pageId, saveGeneration)
     }
 
     suspend fun loadStrokes(pageId: String, layer: Int = 0): ByteArray? = withContext(Dispatchers.IO) {
@@ -1452,18 +1488,51 @@ class NotePadRepository(context: Context, databaseName: String = "notepad.db") {
         }
     }
 
-    suspend fun saveStrokes(pageId: String, data: ByteArray, strokeCount: Int, layer: Int = 0) = withContext(Dispatchers.IO) {
+    suspend fun saveStrokes(
+        pageId: String,
+        data: ByteArray,
+        strokeCount: Int,
+        layer: Int = 0,
+        generation: Long? = null,
+    ): SaveWriteResult = withContext(Dispatchers.IO) {
         val db = helper.writableDatabase
         val now = System.currentTimeMillis()
-        db.execSQL(
-            """insert into stroke_batches(id, page_id, layer, revision, stroke_count, data, updated_at)
-               values (?, ?, ?, 1, ?, ?, ?)
-               on conflict(page_id, layer) do update set revision = revision + 1, stroke_count = excluded.stroke_count,
-               data = excluded.data, updated_at = excluded.updated_at""",
-            arrayOf<Any?>(UUID.randomUUID().toString(), pageId, layer, strokeCount, data, now)
-        )
-        db.execSQL("update pages set updated_at = ? where id = ?", arrayOf<Any?>(now, pageId))
-        mark("stroke_batches", pageId); mark("pages", pageId); notifyChanged()
+        val saveGeneration = saveStates.begin(pageId, generation)
+        var revision = 0
+        try {
+            val applied = saveStates.withSerializedWrite(pageId, generation) {
+                db.beginTransaction()
+                try {
+                    db.execSQL(
+                        """insert into stroke_batches(id, page_id, layer, revision, stroke_count, data, updated_at)
+                           values (?, ?, ?, 1, ?, ?, ?)
+                           on conflict(page_id, layer) do update set revision = revision + 1, stroke_count = excluded.stroke_count,
+                           data = excluded.data, updated_at = excluded.updated_at""",
+                        arrayOf<Any?>(UUID.randomUUID().toString(), pageId, layer, strokeCount, data, now)
+                    )
+                    revision = db.rawQuery("select revision from stroke_batches where page_id = ? and layer = ?", arrayOf(pageId, layer.toString())).use {
+                        check(it.moveToFirst()) { "Stroke write disappeared before commit" }
+                        it.getInt(0)
+                    }
+                    require(db.update("pages", ContentValues().apply { put("updated_at", now) }, "id = ?", arrayOf(pageId)) == 1) {
+                        "Page disappeared while saving strokes"
+                    }
+                    markInTransaction(db, "stroke_batches", pageId)
+                    markInTransaction(db, "pages", pageId)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            if (applied == null) return@withContext SaveWriteResult(pageId, saveGeneration, applied = false)
+        } catch (failure: Throwable) {
+            saveStates.failure(pageId, saveGeneration, failure)
+            throw failure
+        }
+        saveStates.success(pageId, saveGeneration)
+        runCatching { onLocalChange?.invoke() }
+        notifyChanged()
+        SaveWriteResult(pageId, saveGeneration, revision)
     }
 
     fun audioRecordings(notebookId: String): Flow<List<AudioRecording>> = flow {

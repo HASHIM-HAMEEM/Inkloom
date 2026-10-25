@@ -75,8 +75,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -88,6 +90,10 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.ink.strokes.Stroke
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.hashim.notepad.data.EditorSaveCoordinator
 import com.hashim.notepad.data.NotePadRepository
 import com.hashim.notepad.audio.AudioPlaybackBar
 import com.hashim.notepad.audio.AudioRecorderButton
@@ -98,6 +104,8 @@ import com.hashim.notepad.data.Page
 import com.hashim.notepad.data.PageKind
 import com.hashim.notepad.data.PdfMark
 import com.hashim.notepad.data.PdfMarkKind
+import com.hashim.notepad.data.SavePhase
+import com.hashim.notepad.data.SaveState
 import com.hashim.notepad.data.TextBlock
 import com.hashim.notepad.export.PdfExporter
 import com.hashim.notepad.ink.BrushSpec
@@ -117,24 +125,23 @@ import com.hashim.notepad.pdf.PdfWordSnap
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import com.hashim.notepad.pdf.PageImageImporter
 import com.hashim.notepad.recognition.InkRecognizer
-import com.hashim.notepad.recognition.InkPoint
-import com.hashim.notepad.recognition.InkRecognitionCandidate
 import com.hashim.notepad.recognition.RecognitionCandidatePolicy
+import com.hashim.notepad.recognition.RecognitionLanguageResult
 import com.hashim.notepad.recognition.TextBlockGeometry
 import com.hashim.notepad.recognition.TextBlockPlacement
+import com.hashim.notepad.sync.SyncManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.io.File
 import kotlin.math.roundToInt
 import java.util.Locale
@@ -161,6 +168,15 @@ private data class TextConversionDraft(
 )
 private enum class EditorToolbarEdge { TOP, BOTTOM, START, END }
 private val TAPE_COLORS = listOf(0xFFF2D37B.toInt(), 0xFFB7D7C5.toInt(), 0xFFA9CBE0.toInt(), 0xFFDDB4C0.toInt(), 0xFFB9BBC0.toInt(), 0xFFC7A884.toInt())
+
+/** One page snapshot: one coordinator completion represents every dirty editor modality. */
+private data class EditorSaveSnapshot(
+    val pageId: String,
+    val repositoryGeneration: Long,
+    val strokes: List<Stroke>? = null,
+    val images: List<PageImage>? = null,
+    val textBlocks: List<TextBlock>? = null,
+)
 
 /** Width reserved on each side of a top-docked toolbar for the back/pages and action buttons. */
 private val TOP_CHROME_CLEARANCE = 150.dp
@@ -249,6 +265,8 @@ fun EditorScreen(
     onOpenVersionHistory: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val syncManager = remember(context) { SyncManager.get(context) }
+    val syncStatus by syncManager.status.collectAsState()
     val notebooks by repo.notebooks().collectAsState(initial = emptyList())
     val notebook = notebooks.firstOrNull { it.id == notebookId }
     val language = notebook?.language ?: "ar"
@@ -412,12 +430,12 @@ fun EditorScreen(
     }
     var surfaceWidth by remember { mutableIntStateOf(0) }
     var loadedFor by remember { mutableStateOf<String?>(null) }
-    var dirtyStrokes by remember { mutableStateOf<List<Stroke>?>(null) }
+    var dirtyStrokes by remember(pageId) { mutableStateOf<List<Stroke>?>(null) }
     var strokeAutosaveGeneration by remember(pageId) { mutableIntStateOf(0) }
-    val strokeSaveMutex = remember(pageId) { Mutex() }
     var surfaceReloadToken by remember(pageId) { mutableIntStateOf(0) }
     var processedHighlighterStrokeCount by remember(page?.id) { mutableIntStateOf(-1) }
-    var dirtyPageImages by remember { mutableStateOf<Pair<String, List<PageImage>>?>(null) }
+    var dirtyPageImages by remember(pageId) { mutableStateOf<Pair<String, List<PageImage>>?>(null) }
+    var dirtyTextBlocks by remember(pageId) { mutableStateOf<List<TextBlock>?>(null) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val textBlocks by repo.textBlocks(pageId).collectAsState(initial = emptyList())
     val audioObservedItemKeys = remember(pageId) { mutableSetOf<String>() }
@@ -425,29 +443,159 @@ fun EditorScreen(
     var editingBlock by remember { mutableStateOf<TextBlock?>(null) }
     var newBlockAt by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     val scope = rememberCoroutineScope()
+    // This scope deliberately outlives composition disposal long enough for the coordinator's
+    // NonCancellable IO write to finish. ON_STOP and onDispose both await flush before cleanup.
+    val editorSaveScope = remember(repo, pageId) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    val editorSaveCoordinator = remember(repo, pageId) {
+        EditorSaveCoordinator<EditorSaveSnapshot>(
+            scope = editorSaveScope,
+            write = { snapshot ->
+                snapshot.strokes?.let { strokes ->
+                    repo.saveStrokes(
+                        pageId = snapshot.pageId,
+                        data = withContext(Dispatchers.Default) { StrokeStore.encode(strokes) },
+                        strokeCount = strokes.size,
+                        generation = snapshot.repositoryGeneration,
+                    )
+                }
+                snapshot.images?.let { images ->
+                    repo.savePageImages(snapshot.pageId, images, generation = snapshot.repositoryGeneration)
+                }
+                snapshot.textBlocks?.let { blocks ->
+                    repo.replacePageTextBlocks(snapshot.pageId, blocks, generation = snapshot.repositoryGeneration)
+                }
+            },
+            debounceMillis = 600L,
+        )
+    }
+    var latestEnqueuedGeneration by remember(pageId) { mutableLongStateOf(0L) }
+    fun enqueueEditorSnapshot(
+        targetPageId: String,
+        strokes: List<Stroke>? = dirtyStrokes,
+        images: List<PageImage>? = dirtyPageImages?.second,
+        textBlocks: List<TextBlock>? = dirtyTextBlocks,
+    ) {
+        val repositoryGeneration = repo.markDirty(targetPageId)
+        latestEnqueuedGeneration = maxOf(
+            latestEnqueuedGeneration,
+            editorSaveCoordinator.markDirty(
+            EditorSaveSnapshot(
+                pageId = targetPageId,
+                repositoryGeneration = repositoryGeneration,
+                strokes = strokes,
+                images = images,
+                textBlocks = textBlocks,
+            ),
+            ),
+        )
+    }
+    fun enqueueTextSnapshot(targetPageId: String, blocks: List<TextBlock>) {
+        dirtyTextBlocks = blocks
+        enqueueEditorSnapshot(targetPageId, textBlocks = blocks)
+    }
+    val coordinatorState by editorSaveCoordinator.state.collectAsState()
+    val repositoryState by repo.saveState(pageId).collectAsState()
+    val displayedSaveState = when {
+        coordinatorState.phase != SavePhase.CLEAN || coordinatorState.pending -> SaveState(
+            pageId = pageId,
+            phase = coordinatorState.phase,
+            generation = coordinatorState.generation,
+            pending = coordinatorState.pending,
+            lastGoodGeneration = coordinatorState.lastGoodGeneration,
+            errorMessage = coordinatorState.errorMessage,
+            completedAt = coordinatorState.completedAt,
+        )
+        else -> repositoryState
+    }
+    var leavingEditor by remember(pageId) { mutableStateOf(false) }
+    fun leaveEditorAfterSave() {
+        if (leavingEditor) return
+        if (!editorSaveCoordinator.state.value.pending) {
+            onBack()
+            return
+        }
+        leavingEditor = true
+        scope.launch {
+            try {
+                if (editorSaveCoordinator.flush()) onBack()
+                else android.widget.Toast.makeText(context,
+                    "Couldn't save your latest changes. Retry before leaving.", android.widget.Toast.LENGTH_LONG).show()
+            } finally {
+                leavingEditor = false
+            }
+        }
+    }
+    BackHandler(enabled = coordinatorState.pending && !imageObjectEditMode) { leaveEditorAfterSave() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, editorSaveCoordinator) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                editorSaveScope.launch { editorSaveCoordinator.flush() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            // Do not cancel the app-owned scope until its latest snapshot has actually finished.
+            editorSaveScope.launch {
+                editorSaveCoordinator.flush()
+                editorSaveScope.cancel()
+            }
+        }
+    }
+    LaunchedEffect(coordinatorState.phase, coordinatorState.generation) {
+        val current = editorSaveCoordinator.state.value
+        val isFreshCompletedSave = current.phase == SavePhase.SAVED &&
+            !current.pending &&
+            current.generation == coordinatorState.generation &&
+            current.generation >= latestEnqueuedGeneration
+        if (isFreshCompletedSave) {
+            dirtyStrokes = null
+            dirtyPageImages = null
+            dirtyTextBlocks = null
+        }
+    }
     fun togglePageSidebar(tab: PageSidebarTab) {
         val next = sidebarOpenState(PageSidebarOpenState(pageSidebarOpen, pageSidebarTab), tab)
         pageSidebarOpen = next.open
         pageSidebarTab = next.tab
     }
-    suspend fun flushCurrentStrokesBeforeHistory() {
-        val currentPage = page ?: return
+    suspend fun flushCurrentStrokesBeforeHistory(): Boolean {
+        val currentPage = page ?: return false
         val strokes = surface?.strokes() ?: dirtyStrokes
-        val generation = ++strokeAutosaveGeneration
-        if (strokes != null) {
-            val bytes = withContext(Dispatchers.Default) { StrokeStore.encode(strokes) }
-            strokeSaveMutex.withLock {
-                // A debounce that was already encoding may finish first; the mutex makes this
-                // flush the final write immediately before the history transaction starts.
-                repo.saveStrokes(currentPage.id, bytes, strokes.size)
-            }
+        val strokeGeneration = ++strokeAutosaveGeneration
+        if (strokes != null) dirtyStrokes = strokes
+        val hasPendingSnapshot = strokes != null || dirtyPageImages != null || dirtyTextBlocks != null
+        if (hasPendingSnapshot) {
+            enqueueEditorSnapshot(
+                targetPageId = currentPage.id,
+                strokes = strokes,
+                images = dirtyPageImages?.second,
+                textBlocks = dirtyTextBlocks,
+            )
+            if (!editorSaveCoordinator.flush()) return false
         }
-        if (generation == strokeAutosaveGeneration) dirtyStrokes = null
+        val completed = !hasPendingSnapshot || (
+            strokeGeneration == strokeAutosaveGeneration &&
+                editorSaveCoordinator.state.value.phase == SavePhase.SAVED &&
+                !editorSaveCoordinator.state.value.pending
+            )
+        if (completed) {
+            dirtyStrokes = null
+            dirtyPageImages = null
+            dirtyTextBlocks = null
+        }
+        return completed
     }
     fun refreshAfterHistoryRestore() {
-        // Cancel pending autosave work and make the page loader read the transaction's new bytes.
+        // Invalidate pending autosave work and make the page loader read the transaction's new bytes.
         ++strokeAutosaveGeneration
+        editorSaveCoordinator.invalidate()
         dirtyStrokes = null
+        dirtyPageImages = null
+        dirtyTextBlocks = null
         surface?.onStrokesChanged = null
         loadedFor = null
         ++surfaceReloadToken
@@ -484,17 +632,27 @@ fun EditorScreen(
             loading = true,
         )
         textConversionJob = scope.launch {
-            val languages = if (language.equals("en", ignoreCase = true)) listOf("en", "ar") else listOf(language, "en")
-            val groups = mutableListOf<List<InkRecognitionCandidate>>()
+            val languages = RecognitionCandidatePolicy.languageOrder(
+                preferredLanguage = language,
+                fallbackLanguages = RecognitionCandidatePolicy.fallbackLanguagesFor(language),
+            )
+            val batches = mutableListOf<RecognitionLanguageResult>()
             val failures = mutableListOf<Exception>()
-            for (recognitionLanguage in languages.distinct()) {
+            for (recognitionLanguage in languages) {
                 try {
                     if (!recognizer.ensureModel(recognitionLanguage)) {
                         throw IllegalStateException("model unavailable")
                     }
-                    groups.add(recognizer.recognizeCandidates(
-                        selection, recognitionLanguage, currentPage.widthPt, currentPage.heightPt,
-                    ).filter { it.text.isNotBlank() })
+                    batches += RecognitionLanguageResult(
+                        recognitionLanguage,
+                        recognizer.recognizeCandidates(
+                            selection,
+                            recognitionLanguage,
+                            currentPage.widthPt,
+                            currentPage.heightPt,
+                            preContext = "",
+                        ),
+                    )
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -503,14 +661,11 @@ fun EditorScreen(
                 }
             }
             if (token != textConversionToken) return@launch
-            val candidates = groups.flatten()
-            val preferLatin = RecognitionCandidatePolicy.prefersLatin(
-                selection.map { stroke ->
-                    val inputs = stroke.inputs
-                    (0 until inputs.size).map { index -> InkPoint(inputs[index].x, inputs[index].y) }
-                },
+            val best = RecognitionCandidatePolicy.selectPrimary(
+                batches,
+                preferredLanguage = languages.first(),
+                fallbackLanguages = languages.drop(1),
             )
-            val best = RecognitionCandidatePolicy.bestCandidate(candidates, preferLatin)
             if (best == null) {
                 textConversion = null
                 val message = failures.lastOrNull()?.let {
@@ -520,16 +675,16 @@ fun EditorScreen(
                 textConversionJob = null
                 return@launch
             }
-            val alternatives = groups.asSequence()
-                .flatMap { it.take(3).asSequence() }
-                .map { it.text.trim() }
-                .filter { it.isNotBlank() && it != best.text.trim() }
+            val alternatives = batches.asSequence()
+                .flatMap { it.candidates.asSequence() }
+                .map { it.text }
+                .filter { it != best.text }
                 .distinct()
                 .take(6)
                 .toList()
             textConversion = textConversion?.takeIf { it.token == token }?.copy(
                 loading = false,
-                text = best.text.trim(),
+                text = best.text,
                 alternatives = alternatives,
             )
             textConversionJob = null
@@ -627,6 +782,7 @@ fun EditorScreen(
         var observedStrokeCount = strokes.size
         s.onStrokesChanged = { changed ->
             dirtyStrokes = changed
+            enqueueEditorSnapshot(p.id, strokes = changed)
             if (changed.size > observedStrokeCount) {
                 (observedStrokeCount until changed.size).forEach { index ->
                     if (audioObservedItemKeys.add("stroke:$index")) {
@@ -638,6 +794,7 @@ fun EditorScreen(
         }
         s.onPageImagesChanged = { images ->
             dirtyPageImages = p.id to images
+            enqueueEditorSnapshot(p.id, images = images)
             images.forEach {
                 if (audioObservedItemKeys.add("image:${it.id}")) {
                     recordAudioItem(p.id, "image", it.id)
@@ -645,13 +802,12 @@ fun EditorScreen(
             }
         }
         s.onTextBlocksChanged = { blocks ->
+            dirtyTextBlocks = blocks
+            enqueueEditorSnapshot(p.id, textBlocks = blocks)
             blocks.forEach {
                 if (audioObservedItemKeys.add("text:${it.id}")) {
                     recordAudioItem(p.id, "text", it.id)
                 }
-            }
-            scope.launch {
-                repo.replacePageTextBlocks(p.id, blocks)
             }
         }
         val images = repo.pageImages(p.id).first()
@@ -683,10 +839,13 @@ fun EditorScreen(
         if (stroke.brush.family != StockBrushes.highlighter()) return@LaunchedEffect
         val assetId = currentPage.assetId ?: return@LaunchedEffect
         val asset = repo.asset(assetId) ?: return@LaunchedEffect
+        val ocrWords = repo.ocrWords(currentPage.id)
         val created = withContext(PdfiumDispatcher.dispatcher) {
-            PdfSourceCache.withSource(context, File(asset.localPath), com.hashim.notepad.pdf.PdfPasswordVault(context).read(asset.id)) { source ->
+            PdfSourceCache.withSource(context, File(asset.localPath), com.hashim.notepad.pdf.PdfPasswordVault(context).read(asset.id), asset.sha256) { source ->
                 val pdfIndex = currentPage.pdfPageIndex ?: pages.indexOf(currentPage)
-                val text = PdfTextCache.getOrLoad(context, asset.id, pdfIndex) { source.textGeometry(pdfIndex) }
+                val text = com.hashim.notepad.pdf.loadPdfTextLayer(
+                    context, asset.id, pdfIndex, { ocrWords }, currentPage.heightPt, asset.sha256,
+                ) { source.textGeometry(pdfIndex) }
                 val toleranceX = maxOf(4f, stroke.brush.size * 2f)
                 val toleranceY = maxOf(10f, stroke.brush.size * 2f)
                 val points = (0 until stroke.inputs.size).map { index ->
@@ -742,43 +901,42 @@ fun EditorScreen(
         surface?.setPage(bmp)
     }
 
-    // Debounced autosave.
+    // Recognition remains delayed after the edit, but persistence is owned by the aggregate
+    // coordinator above so status cannot claim Saved while another modality is still dirty.
     LaunchedEffect(dirtyStrokes, page?.id, loadedFor, strokeAutosaveGeneration) {
         val strokes = dirtyStrokes ?: return@LaunchedEffect
         val p = page ?: return@LaunchedEffect
         val generation = strokeAutosaveGeneration
-        delay(600)
+        delay(3100)
         if (generation != strokeAutosaveGeneration) return@LaunchedEffect
-        val bytes = withContext(Dispatchers.Default) { StrokeStore.encode(strokes) }
-        strokeSaveMutex.withLock {
-            if (generation == strokeAutosaveGeneration) repo.saveStrokes(p.id, bytes, strokes.size)
-        }
-        if (generation != strokeAutosaveGeneration) return@LaunchedEffect
-        delay(2500)
-        if (generation != strokeAutosaveGeneration) return@LaunchedEffect
-        if (runCatching { recognizer.isModelDownloaded(language) }.getOrDefault(false)) {
-            runCatching { recognizer.recognize(strokes, language, p.widthPt, p.heightPt) }
-                .onSuccess { repo.saveRecognition(p.id, "ink", language, it) }
-                .onFailure { Log.w("NotePad", "recognition", it) }
-        }
-    }
-    LaunchedEffect(dirtyPageImages) {
-        val (id, images) = dirtyPageImages ?: return@LaunchedEffect
-        delay(250)
-        repo.savePageImages(id, images)
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            val strokes = dirtyStrokes; val p = page
-            if (strokes != null && p != null) {
-                kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
-                    strokeSaveMutex.withLock { repo.saveStrokes(p.id, StrokeStore.encode(strokes), strokes.size) }
-                }
+        val languages = RecognitionCandidatePolicy.languageOrder(
+            language,
+            RecognitionCandidatePolicy.fallbackLanguagesFor(language),
+        )
+        val batches = languages.mapNotNull { recognitionLanguage ->
+            if (!runCatching { recognizer.isModelDownloaded(recognitionLanguage) }.getOrDefault(false)) {
+                null
+            } else {
+                runCatching {
+                    RecognitionLanguageResult(
+                        recognitionLanguage,
+                        recognizer.recognizeCandidates(
+                            strokes,
+                            recognitionLanguage,
+                            p.widthPt,
+                            p.heightPt,
+                            preContext = "",
+                        ),
+                    )
+                }.onFailure { Log.w("NotePad", "recognition $recognitionLanguage", it) }.getOrNull()
             }
-            val images = dirtyPageImages
-            if (images != null) {
-                kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) { repo.savePageImages(images.first, images.second) }
-            }
+        }
+        RecognitionCandidatePolicy.selectPrimary(
+            batches,
+            preferredLanguage = languages.first(),
+            fallbackLanguages = languages.drop(1),
+        )?.let { candidate ->
+            repo.saveRecognition(p.id, "ink", candidate.language, candidate.text)
         }
     }
 
@@ -1627,7 +1785,9 @@ fun EditorScreen(
         Surface(
             modifier = Modifier.offset { IntOffset(with(density) { 12.dp.roundToPx() }, safeTopPx) }
                 .width((maxWidth - 24.dp).coerceAtLeast(0.dp))
-                .height(56.dp)
+                // Phone status lives inside this same title surface; the taller surface gives a
+                // failed-save retry the existing 44dp+ title-column target without adding a row.
+                .height(if (compactToolbar) 72.dp else 56.dp)
                 .graphicsLayer {
                     alpha = toolbarAlpha
                     translationX = toolbarShiftXPx
@@ -1645,7 +1805,7 @@ fun EditorScreen(
                 AppIconButton(
                     AppIcons.Back,
                     "Back",
-                    onClick = onBack,
+                    onClick = { leaveEditorAfterSave() },
                     enabled = !toolbarHidden,
                     size = 48.dp,
                     tint = toolbarContentColor,
@@ -1653,6 +1813,24 @@ fun EditorScreen(
                 )
                 if (toolbarCollapsed || imageObjectEditMode) {
                     Spacer(Modifier.weight(1f))
+                } else if (compactToolbar) {
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
+                        Text(
+                            notebook?.title ?: "Notebook",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = t.ink,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        SaveStatusIndicator(
+                            state = displayedSaveState,
+                            syncStatus = syncStatus,
+                            pageLabel = if (pages.isEmpty()) "No pages" else "Page ${index + 1} of ${pages.size}",
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            onRetry = { editorSaveCoordinator.retry() },
+                        )
+                    }
                 } else {
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
                         Text(
@@ -1668,6 +1846,14 @@ fun EditorScreen(
                             color = t.ink3,
                         )
                     }
+                }
+                if (!compactToolbar) {
+                    SaveStatusIndicator(
+                        state = displayedSaveState,
+                        syncStatus = syncStatus,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        onRetry = { editorSaveCoordinator.retry() },
+                    )
                 }
                 AppIconButton(
                     AppIcons.List,
@@ -1740,8 +1926,15 @@ fun EditorScreen(
                                 onOpenVersionHistory()
                             } else {
                                 scope.launch {
-                                    flushCurrentStrokesBeforeHistory()
-                                    showVersionHistorySheet = true
+                                    if (flushCurrentStrokesBeforeHistory()) {
+                                        showVersionHistorySheet = true
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Save failed. Version history was not opened; your latest edits remain here.",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
                                 }
                             }
                         }, icon = AppIcons.History)
@@ -1988,17 +2181,18 @@ fun EditorScreen(
             if (p != null) {
                 val xPt = (x - 10f).coerceIn(0f, p.widthPt - 120f)
                 val widthPt = (p.widthPt - x).coerceIn(120f, p.widthPt - 24f)
-                scope.launch {
-                    var textBlockId = repo.addTextBlock(p.id, xPt, y, widthPt, content)
-                    surface?.recordExternalAction(
-                        undoAction = { scope.launch { repo.deleteTextBlock(textBlockId, p.id) } },
-                        redoAction = {
-                            scope.launch {
-                                textBlockId = repo.addTextBlock(p.id, xPt, y, widthPt, content)
-                            }
-                        },
-                    )
-                }
+                val before = (dirtyTextBlocks ?: textBlocks).toList()
+                val created = TextBlock(
+                    id = UUID.randomUUID().toString(), pageId = p.id, xPt = xPt, yPt = y,
+                    wPt = widthPt, direction = "auto", content = content,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                val after = before + created
+                enqueueTextSnapshot(p.id, after)
+                surface?.recordExternalAction(
+                    undoAction = { enqueueTextSnapshot(p.id, before) },
+                    redoAction = { enqueueTextSnapshot(p.id, after) },
+                )
             }
             newBlockAt = null
         }
@@ -2006,30 +2200,24 @@ fun EditorScreen(
     editingBlock?.let { b ->
         TextBlockDialog(initial = b.content, onDismiss = { editingBlock = null },
             onDelete = {
-                var textBlockId = b.id
-                scope.launch {
-                    repo.deleteTextBlock(textBlockId, b.pageId)
-                    surface?.recordExternalAction(
-                        undoAction = {
-                            scope.launch {
-                                textBlockId = repo.addTextBlock(
-                                    b.pageId, b.xPt, b.yPt, b.wPt, b.content,
-                                    b.fontSizePt, b.colorArgb, b.rotationDegrees,
-                                )
-                            }
-                        },
-                        redoAction = { scope.launch { repo.deleteTextBlock(textBlockId, b.pageId) } },
-                    )
-                }
+                val before = (dirtyTextBlocks ?: textBlocks).toList()
+                val after = before.filterNot { it.id == b.id }
+                enqueueTextSnapshot(b.pageId, after)
+                surface?.recordExternalAction(
+                    undoAction = { enqueueTextSnapshot(b.pageId, before) },
+                    redoAction = { enqueueTextSnapshot(b.pageId, after) },
+                )
                 editingBlock = null
             }) { content ->
-            scope.launch {
-                repo.updateTextBlock(b.id, b.pageId, content = content)
-                surface?.recordExternalAction(
-                    undoAction = { scope.launch { repo.updateTextBlock(b.id, b.pageId, content = b.content) } },
-                    redoAction = { scope.launch { repo.updateTextBlock(b.id, b.pageId, content = content) } },
-                )
+            val before = (dirtyTextBlocks ?: textBlocks).toList()
+            val after = before.map { block ->
+                if (block.id == b.id) block.copy(content = content, updatedAt = System.currentTimeMillis()) else block
             }
+            enqueueTextSnapshot(b.pageId, after)
+            surface?.recordExternalAction(
+                undoAction = { enqueueTextSnapshot(b.pageId, before) },
+                redoAction = { enqueueTextSnapshot(b.pageId, after) },
+            )
             editingBlock = null
         }
     }
@@ -2219,15 +2407,33 @@ private fun SelectionAction(
 }
 
 @Composable
-private fun TextBlockDialog(initial: String, onDismiss: () -> Unit, onDelete: (() -> Unit)?, onSave: (String) -> Unit) {
-    var text by remember { mutableStateOf(initial) }
+internal fun TextBlockDialog(initial: String, onDismiss: () -> Unit, onDelete: (() -> Unit)?, onSave: (String) -> Unit) {
+    // Keep selection and composing state in the dialog instead of reducing input to String. This
+    // preserves native long-press selection, IME composition, and cut/paste while editing.
+    var text by remember(initial) { mutableStateOf(TextFieldValue(initial)) }
+    val configuration = LocalConfiguration.current
+    val phoneWindow = isPhoneWindow(configuration.screenWidthDp)
     AppAlertDialog(
         onDismissRequest = onDismiss,
+        // Dialog actions must move with the resized content window rather than sit underneath the
+        // software keyboard. The cap is phone-only; tablet dialogs retain their existing height.
+        modifier = if (phoneWindow) Modifier.imePadding().heightIn(max = 520.dp) else Modifier,
         title = { Text(if (initial.isEmpty()) "New text" else "Edit text") },
         text = {
-            AppTextField(value = text, onValueChange = { text = it }, minLines = 3, maxLines = 12, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge, placeholder = "اكتب هنا · لکھیں · Type here")
+            NoteTextEditor(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "Text",
+                minLines = 3,
+                maxLines = phoneTextEditorMaxLines(configuration.screenWidthDp, configuration.fontScale),
+                textStyle = MaterialTheme.typography.bodyLarge,
+                placeholder = "اكتب هنا · لکھیں · Type here",
+            )
         },
-        confirmButton = { AppTextButton("Save", enabled = text.isNotBlank(), onClick = { onSave(text.trim()) }) },
+        // Save behavior stays as before: validation and persistence trim only at Save time. Copy
+        // in NoteTextEditor always uses the exact typed text and never changes this value.
+        confirmButton = { AppTextButton("Save", enabled = text.text.isNotBlank(), onClick = { onSave(text.text.trim()) }) },
         dismissButton = {
             Row {
                 if (onDelete != null) AppTextButton("Delete", onClick = onDelete)

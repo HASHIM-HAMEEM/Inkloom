@@ -1,20 +1,67 @@
 package com.hashim.notepad.recognition
 
+import java.util.Locale
+
 data class InkPoint(val x: Float, val y: Float)
 data class InkRecognitionCandidate(val text: String, val score: Float?, val language: String)
+data class RecognitionLanguageResult(
+    val language: String,
+    val candidates: List<InkRecognitionCandidate>,
+)
 
 enum class RecognitionScript { LATIN, ARABIC }
 
 object RecognitionCandidatePolicy {
-    fun prefersLatin(strokes: List<List<InkPoint>>): Boolean {
-        var rightward = 0f
-        var leftward = 0f
-        for (stroke in strokes) {
-            if (stroke.size < 2) continue
-            val movement = stroke.last().x - stroke.first().x
-            if (movement > 0f) rightward += movement else leftward -= movement
+    /** Return the explicit preferred language followed by explicit fallbacks. */
+    fun fallbackLanguagesFor(preferredLanguage: String): List<String> =
+        if (preferredLanguage.equals("en", ignoreCase = true)) listOf("ar") else listOf("en")
+
+    fun languageOrder(preferredLanguage: String, fallbackLanguages: List<String>): List<String> =
+        (listOf(preferredLanguage) + fallbackLanguages)
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+
+    /**
+     * Choose a result batch by language, never by comparing scores from different models.
+     * The first non-empty batch in the explicit preferred/fallback order wins.
+     */
+    fun selectBatch(
+        results: List<RecognitionLanguageResult>,
+        preferredLanguage: String,
+        fallbackLanguages: List<String> = emptyList(),
+    ): RecognitionLanguageResult? {
+        val orderedLanguages = languageOrder(preferredLanguage, fallbackLanguages)
+        return orderedLanguages.asSequence()
+            .mapNotNull { language ->
+                results.firstOrNull { it.language.equals(language, ignoreCase = true) }
+            }
+            .firstOrNull { it.candidates.isNotEmpty() }
+    }
+
+    /**
+     * Select within the already selected model only. ML Kit scores are costs, so lower wins;
+     * ties retain ML Kit order. Null-scored candidates remain valid and retain returned order.
+     */
+    fun selectPrimary(
+        results: List<RecognitionLanguageResult>,
+        preferredLanguage: String,
+        fallbackLanguages: List<String> = emptyList(),
+    ): InkRecognitionCandidate? = selectBatch(results, preferredLanguage, fallbackLanguages)
+        ?.let { selectWithinModel(it.candidates) }
+
+    private fun selectWithinModel(candidates: List<InkRecognitionCandidate>): InkRecognitionCandidate? {
+        if (candidates.isEmpty()) return null
+        // ML Kit already orders its candidates. An unscored candidate cannot be treated as worse than a numeric one.
+        if (candidates.any { it.score == null || !it.score!!.isFinite() }) return candidates.first()
+        var best: InkRecognitionCandidate? = null
+        for (candidate in candidates) {
+            val current = best
+            if (current == null || (candidate.score != null &&
+                    (current.score == null || candidate.score < current.score!!))) {
+                best = candidate
+            }
         }
-        return rightward > leftward
+        return best
     }
 
     fun scriptOf(text: String): RecognitionScript? {
@@ -27,14 +74,6 @@ object RecognitionCandidatePolicy {
             }
         }
         return null
-    }
-
-    fun bestCandidate(candidates: List<InkRecognitionCandidate>, preferLatin: Boolean): InkRecognitionCandidate? {
-        if (candidates.isEmpty()) return null
-        val scored = candidates.filter { it.score != null }
-        if (scored.isNotEmpty()) return scored.maxByOrNull { it.score!! }
-        val preferredScript = if (preferLatin) RecognitionScript.LATIN else RecognitionScript.ARABIC
-        return candidates.firstOrNull { scriptOf(it.text) == preferredScript } ?: candidates.first()
     }
 
     fun directionFor(text: String): String = when (scriptOf(text)) {

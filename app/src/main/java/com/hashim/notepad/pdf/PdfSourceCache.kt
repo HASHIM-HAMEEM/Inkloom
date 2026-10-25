@@ -19,8 +19,8 @@ object PdfSourceCache {
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
 
-    inline fun <T> withSource(context: Context, file: File, password: String? = null, block: (PdfPageSource) -> T): T {
-        val entry = acquire(context, file, password)
+    inline fun <T> withSource(context: Context, file: File, password: String? = null, sourceRevision: String = "", block: (PdfPageSource) -> T): T {
+        val entry = acquire(context, file, password, sourceRevision)
         try {
             return block(entry.source)
         } finally {
@@ -38,9 +38,12 @@ object PdfSourceCache {
         }
     }
 
+    internal fun sourceKey(file: File, password: String?, sourceRevision: String = ""): String =
+        file.absolutePath + "\u0000" + password.orEmpty().hashCode() + "\u0000" + sourceRevision
+
     @PublishedApi
-    internal fun acquire(context: Context, file: File, password: String?): Entry {
-        val key = file.absolutePath + "\u0000" + password.orEmpty().hashCode()
+    internal fun acquire(context: Context, file: File, password: String?, sourceRevision: String = ""): Entry {
+        val key = sourceKey(file, password, sourceRevision)
         val modified = file.lastModified()
         val length = file.length()
         synchronized(lock) {

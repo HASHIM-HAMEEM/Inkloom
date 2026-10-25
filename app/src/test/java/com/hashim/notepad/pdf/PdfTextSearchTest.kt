@@ -1,13 +1,41 @@
 package com.hashim.notepad.pdf
 
+import androidx.test.core.app.ApplicationProvider
+import com.hashim.notepad.data.OcrWord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.text.BreakIterator
 import java.text.Normalizer
 import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
 class PdfTextSearchTest {
+    @Test
+    fun loadPdfTextLayerKeepsUsableEmbeddedGeometryOverWeakCachedOcr() = runBlocking {
+        val source = "A substantial embedded text layer remains usable"
+        val embedded = PdfGeometryText.order(
+            source,
+            source.mapIndexed { index, _ -> PdfTextRect(index.toFloat(), 0f, index + 1f, 10f) },
+        )
+        val layer = loadPdfTextLayer(
+            context = ApplicationProvider.getApplicationContext(),
+            assetId = "ocr-layer-${UUID.randomUUID()}",
+            pageIndex = 0,
+            loadOcrWords = { listOf(OcrWord("page", 0, "weak cached OCR", 0f, 0f, 10f, 10f, 30f)) },
+            loadEmbeddedText = { embedded },
+        )
+
+        assertEquals(source, layer.text)
+        assertEquals(embedded.characters, layer.characters)
+    }
+
     @Test fun capturedArabicGeometryMatchesEveryNfcSourceLineAndCopiesTheWord() {
         val (source, boxes) = PdfGeometryTestFixtures.load("arabic")
         val layer = PdfGeometryText.order(source, boxes)

@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,7 @@ fun AppSettingsScreen(
     showBack: Boolean = true,
 ) {
     val windowClass = currentWindowClass()
+    val phoneWindow = isPhoneWindow(LocalConfiguration.current.screenWidthDp)
     val t = NotePadTheme.tokens
 
     Column(
@@ -55,7 +57,7 @@ fun AppSettingsScreen(
             modifier = Modifier
                 .widthIn(max = 640.dp)
                 .fillMaxWidth()
-                .padding(horizontal = windowClass.gutter, vertical = 12.dp),
+                .padding(horizontal = if (phoneWindow) 16.dp else windowClass.gutter, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             SettingsHeader(onBack = onBack, showBack = showBack)

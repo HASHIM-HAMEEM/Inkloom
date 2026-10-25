@@ -3,6 +3,7 @@ package com.hashim.notepad.ui.shots
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
@@ -44,7 +45,11 @@ abstract class BookmarkInteractionBase : RealAppShotsBase() {
         waitUntil(20_000) { onAllNodesWithText("Page 2", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         onAllNodesWithText("Page 2", useUnmergedTree = true).onFirst().performClick()
         settle()
-        waitUntil(20_000) { onAllNodesWithText("Page 2 of 3", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(20_000) {
+            onAllNodesWithText("Page 2 of 3", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() ||
+                onAllNodes(hasContentDescription("Page 2 of 3", substring = true), useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
     }
 }
 

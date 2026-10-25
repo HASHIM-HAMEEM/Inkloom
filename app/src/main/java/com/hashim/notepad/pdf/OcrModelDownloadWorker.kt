@@ -12,6 +12,7 @@ import java.net.URL
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 
 data class OcrModelSpec(
     val code: String,
@@ -35,12 +36,28 @@ object OcrModelCatalog {
             displayName = "Urdu",
             sizeBytes = 7_994_323,
             sha256 = "65af3f6e50a3c3df15d7b405aab5d467e53433207745c8f5be5b8ff1a58a67c8",
-            url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/urd.traineddata",
+            url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/urd.traineddata",
         ),
+    )
+
+    /** Existing English/Arabic weights remain byte-for-byte unchanged; Urdu is now available offline in the APK. */
+    val bundledModels = mapOf(
+        "eng" to OcrModelSpec("eng", "English", 4_113_088,
+            "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2", ""),
+        "ara" to OcrModelSpec("ara", "Arabic", 1_432_056,
+            "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729", ""),
+        "urd" to optionalModels.getValue("urd"),
     )
 
     fun optionalCodeFor(language: String): String? =
         ocrLanguageForNotebook(language).substringBefore('+').takeIf { it in optionalModels }
+
+    /** Optional weights require IO verification; bundled weights are repaired from pinned assets by the engine. */
+    fun isAvailable(context: Context, code: String): Boolean {
+        if (code in bundledModels) return true
+        val spec = optionalModels[code] ?: return false
+        return OcrModelFiles.verify(File(context.filesDir, "tessdata/$code.traineddata"), spec)
+    }
 }
 
 class OcrModelDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -49,21 +66,29 @@ class OcrModelDownloadWorker(context: Context, params: WorkerParameters) : Corou
         val directory = File(applicationContext.filesDir, "tessdata")
         if (!directory.exists() && !directory.mkdirs()) return Result.failure()
         val destination = File(directory, "${spec.code}.traineddata")
-        if (destination.isFile && sha256(destination) == spec.sha256) return Result.success()
+        if (withContext(Dispatchers.IO) { OcrModelFiles.verify(destination, spec) }) return Result.success()
 
         val partial = File(directory, "${spec.code}.traineddata.part")
         return try {
             withContext(Dispatchers.IO) {
+                if (spec.code in OcrModelCatalog.bundledModels) {
+                    OcrModelFiles.install(destination, spec, { if (isStopped) throw CancellationException("Model installation stopped") }) {
+                        applicationContext.assets.open("tessdata/${spec.code}.traineddata")
+                    }
+                    return@withContext Result.success()
+                }
                 download(spec, partial)
                 if (partial.length() != spec.sizeBytes) return@withContext Result.retry()
                 if (sha256(partial) != spec.sha256) {
                     partial.delete()
                     return@withContext Result.failure()
                 }
-                destination.delete()
-                if (!partial.renameTo(destination)) return@withContext Result.failure()
+                if (isStopped) throw CancellationException("Model installation stopped")
+                OcrModelFiles.commitVerified(partial, destination, spec)
                 Result.success()
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: IOException) {
             Result.retry()
         } catch (error: Exception) {
@@ -91,11 +116,15 @@ class OcrModelDownloadWorker(context: Context, params: WorkerParameters) : Corou
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                     var downloaded = if (append) existingBytes else 0L
                     while (true) {
-                        if (isStopped) throw IOException("OCR model download stopped")
+                        if (isStopped) throw CancellationException("OCR model download stopped")
                         val count = input.read(buffer)
                         if (count < 0) break
-                        output.write(buffer, 0, count)
                         downloaded += count
+                        if (downloaded > spec.sizeBytes) {
+                            partial.delete()
+                            throw IOException("OCR model exceeds pinned size")
+                        }
+                        output.write(buffer, 0, count)
                         setProgress(workDataOf(KEY_DOWNLOADED to downloaded, KEY_SIZE to spec.sizeBytes))
                     }
                 }

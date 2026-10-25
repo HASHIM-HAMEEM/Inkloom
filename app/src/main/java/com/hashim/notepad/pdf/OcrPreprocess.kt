@@ -13,6 +13,13 @@ import kotlin.math.sin
 object OcrPreprocess {
     data class Plan(val skewDegrees: Float, val binarize: Boolean, val threshold: Int)
 
+    /**
+     * Maps original page pixels into the padded bitmap used for recognition. [skewDegrees] is the measured page
+     * skew, so deskew rotates by its negative. This is preprocessing geometry only; it is not PDF page.rotation.
+     */
+    fun deskewTransform(width: Int, height: Int, skewDegrees: Float): PaddedOcrTransform =
+        OcrAffine.paddedRotation(width, height, -skewDegrees)
+
     /** Luminance 0..255 per pixel, row-major. */
     fun plan(lum: IntArray, width: Int, height: Int): Plan {
         val hist = IntArray(256)

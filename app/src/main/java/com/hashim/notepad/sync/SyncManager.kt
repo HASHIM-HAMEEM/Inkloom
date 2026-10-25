@@ -28,7 +28,18 @@ import java.util.concurrent.TimeUnit
 
 enum class SyncState { DISABLED, SIGNED_OUT, NEEDS_KEY, IDLE, SYNCING, ERROR, OFFLINE }
 
-data class SyncStatus(val state: SyncState, val message: String? = null, val lastSyncAt: Long = 0, val pending: Int = 0)
+enum class SyncDelivery { UP_TO_DATE, PENDING, OFFLINE, FAILED }
+
+data class SyncStatus(val state: SyncState, val message: String? = null, val lastSyncAt: Long = 0, val pending: Int = 0) {
+    /** Distinguishes queued local edits from an offline transport or a failed server attempt. */
+    val delivery: SyncDelivery
+        get() = when {
+            state == SyncState.OFFLINE -> SyncDelivery.OFFLINE
+            state == SyncState.ERROR -> SyncDelivery.FAILED
+            pending > 0 -> SyncDelivery.PENDING
+            else -> SyncDelivery.UP_TO_DATE
+        }
+}
 
 /** Process-wide owner of auth, encryption key and scheduling; the UI observes [status]. */
 class SyncManager private constructor(private val context: Context) {

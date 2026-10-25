@@ -12,7 +12,9 @@ import androidx.work.WorkerParameters
 import com.hashim.notepad.data.OcrWord
 import com.hashim.notepad.data.NotePadRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
@@ -37,94 +39,225 @@ class PdfOcrWorker(
             // Background passes never surface errors: no PDF pages, or an optional model the user has not downloaded yet,
             // simply means there is nothing to do now. The reader's explicit "Recognize" still reports problems.
             val model = ocrLanguageForNotebook(notebook.language).substringBefore('+')
-            val modelReady = model in BUNDLED_MODELS || File(File(applicationContext.filesDir, "tessdata"), "$model.traineddata").isFile
+            val modelReady = withContext(Dispatchers.IO) { OcrModelCatalog.isAvailable(applicationContext, model) }
             if (pdfPages.isEmpty() || !modelReady) {
                 Log.i(TAG, "Automatic OCR skipped notebook=$notebookId pdfPages=${pdfPages.size} model=$model ready=$modelReady")
-                return Result.success(Data.Builder().putBoolean(KEY_AUTOMATIC, true).build())
+                return Result.success(boundedStatusData(automatic = true, phase = PHASE_COMPLETE))
             }
         }
         if (pdfPages.isEmpty()) return failure("No PDF pages available for OCR in notebook=$notebookId")
         Log.i(TAG, "Starting OCR notebook=$notebookId language=${notebook.language} pages=${pdfPages.size} pageId=$requestedPageId attempt=$runAttemptCount abis=${android.os.Build.SUPPORTED_ABIS.joinToString()}")
         var recognizedWords = 0
         var recognizedPages = 0
+        var retryCount = 0
+        var meanConfidenceTotal = 0f
+        var qualityPages = 0
+        var lowConfidenceTotal = 0
+        var preservedTotal = 0
+        val lowConfidencePages = mutableListOf<String>()
+        val preservedPages = mutableListOf<String>()
+        val stamps = OcrResultStamps(File(applicationContext.cacheDir, "ocr-result-stamps"))
+        val ocrLanguage = ocrLanguageForNotebook(notebook.language)
+        var activePageId: String? = null
+        var activeSourceSha = ""
+        var activePageIndex = 0
         try {
             PdfOcrEngine(applicationContext).use { engine ->
             pdfPages.forEachIndexed { pageOrder, page ->
-                if (isStopped) return failure("OCR stopped before page=${page.id}")
+                if (isStopped) {
+                    emitCancellationProgress(lowConfidenceTotal, lowConfidencePages, preservedTotal, preservedPages)
+                    return cancellationFailure("OCR canceled before page=${page.id}", lowConfidenceTotal, lowConfidencePages, preservedTotal, preservedPages)
+                }
                 val assetId = page.assetId ?: return failure("PDF page=${page.id} has no asset")
                 val asset = repo.asset(assetId) ?: return failure("PDF asset not found id=$assetId page=${page.id}")
                 val pageIndex = page.pdfPageIndex ?: pages.indexOf(page)
-                val embedded = withContext(PdfiumDispatcher.dispatcher) {
+                activePageId = page.id
+                activeSourceSha = asset.sha256
+                activePageIndex = pageIndex
+                val embeddedLayer = withContext(PdfiumDispatcher.dispatcher) {
                     PdfSourceCache.withSource(
                         applicationContext,
                         File(asset.localPath),
                         PdfPasswordVault(applicationContext).read(asset.id),
-                    ) { it.text(pageIndex) }
+                        sourceRevision = asset.sha256,
+                    ) { it.textGeometry(pageIndex) }
                 }
-                val scannedPage = OcrGeometry.isScannedPage(embedded)
-                val hasOcrWords = scannedPage && repo.ocrWords(page.id).isNotEmpty()
+                val embedded = embeddedLayer.text
+                val scannedPage = OcrMixedPage.needsRecognition(embeddedLayer, page.heightPt)
+                val existingWords = repo.ocrWords(page.id)
+                val currentResult = stamps.isCurrent(page.id, asset.sha256, pageIndex, ocrLanguage, existingWords)
+                val hasOcrWords = scannedPage && currentResult
                 if (PdfOcrPolicy.shouldSkipPage(scannedPage, hasOcrWords, forceRecognition)) {
-                    val existingWords = repo.ocrWords(page.id)
                     recognizedWords += existingWords.size
                     if (existingWords.isNotEmpty()) recognizedPages++
-                    setProgress(Data.Builder().putInt(KEY_COMPLETED, pageOrder + 1).putInt(KEY_TOTAL, pdfPages.size).build())
+                    setProgress(boundedStatusData(completed = pageOrder + 1, total = pdfPages.size))
                     return@forEachIndexed
                 }
                 val targetDpi = PdfOcrPolicy.renderDpi(notebook.language)
                 val targetWidth = (page.widthPt * targetDpi / 72f).roundToInt().coerceIn(256, 4096)
                 Log.i(TAG, "Rendering OCR page=${page.id} width=$targetWidth dpi=$targetDpi")
+                setProgress(
+                    boundedStatusData(
+                        phase = PHASE_RENDERING,
+                        currentPageId = page.id,
+                        completed = pageOrder,
+                        total = pdfPages.size,
+                        retryCount = retryCount,
+                        lowConfidenceTotal = lowConfidenceTotal,
+                        lowConfidencePages = lowConfidencePages,
+                        preservedTotal = preservedTotal,
+                        preservedPages = preservedPages,
+                    ),
+                )
                 val bitmap = withContext(PdfiumDispatcher.dispatcher) {
                     PdfSourceCache.withSource(
                         applicationContext,
                         File(asset.localPath),
                         PdfPasswordVault(applicationContext).read(asset.id),
+                        sourceRevision = asset.sha256,
                     ) { it.render(pageIndex, targetWidth) }
                 }
                 val bitmapWidth = bitmap.width
                 val bitmapHeight = bitmap.height
                 val boxes = try {
+                    setProgress(
+                        boundedStatusData(
+                            phase = PHASE_RECOGNIZING,
+                            currentPageId = page.id,
+                            completed = pageOrder,
+                            total = pdfPages.size,
+                            retryCount = retryCount,
+                            lowConfidenceTotal = lowConfidenceTotal,
+                            lowConfidencePages = lowConfidencePages,
+                            preservedTotal = preservedTotal,
+                            preservedPages = preservedPages,
+                        ),
+                    )
                     withContext(Dispatchers.Default) { engine.recognize(bitmap, ocrLanguageForNotebook(notebook.language)) }
                 } finally {
                     bitmap.recycle()
                 }
-                val words = boxes.mapIndexedNotNull { index, box ->
-                    if (box.text.isBlank()) return@mapIndexedNotNull null
+                retryCount += engine.lastRecognitionStats.retryCount
+                val candidateBoxes = boxes.filter { it.text.isNotBlank() && it.right > it.left && it.bottom > it.top && it.confidence.isFinite() }
+                val words = candidateBoxes.mapIndexed { index, box ->
                     val rect = OcrGeometry.bitmapRectToPdf(
                         box.left, box.top, box.right, box.bottom, bitmapWidth, bitmapHeight,
                         page.widthPt, page.heightPt,
                     )
                     OcrWord(page.id, index, box.text, rect.left, rect.top, rect.right, rect.bottom, box.confidence)
                 }
+                if (words.isEmpty()) {
+                    stamps.record(page.id, asset.sha256, pageIndex, ocrLanguage, "empty", message = "Previous OCR words retained")
+                }
                 if (PdfOcrPolicy.shouldFailWhenNoWords(requestedPageId != null, words.size)) {
                     return Result.failure(
-                        Data.Builder()
-                            .putString(KEY_ERROR, "No text found on the requested page")
-                            .putInt(KEY_RECOGNIZED_WORDS, 0)
-                            .build(),
+                        boundedStatusData(
+                            phase = PHASE_FAILED,
+                            completed = pageOrder,
+                            total = pdfPages.size,
+                            currentPageId = page.id,
+                            retryCount = retryCount,
+                            lowConfidenceTotal = lowConfidenceTotal,
+                            lowConfidencePages = lowConfidencePages,
+                            preservedTotal = preservedTotal,
+                            preservedPages = preservedPages,
+                            recognizedWords = recognizedWords,
+                            recognizedPages = recognizedPages,
+                            error = "No text found on the requested page",
+                        ),
                     )
                 }
+                val pageQuality = PdfOcrPolicy.candidateQuality(candidateBoxes, ocrLanguageForNotebook(notebook.language))
                 if (words.isNotEmpty()) {
-                    repo.replaceOcrWords(page.id, words, notebook.language)
-                    recognizedWords += words.size
-                    recognizedPages++
+                    val persistCandidate = shouldPersistCandidate(
+                        embeddedText = embedded,
+                        existingWords = existingWords,
+                        candidate = candidateBoxes,
+                        language = ocrLanguageForNotebook(notebook.language),
+                        embeddedNeedsOcr = scannedPage,
+                        candidateInPageCoordinates = words.map { word ->
+                            OcrBox(word.text, word.left.toInt(), word.top.toInt(), word.right.toInt(), word.bottom.toInt(), word.confidence)
+                        },
+                        repairLegacyGeometry = !currentResult,
+                    )
+                    if (!persistCandidate) {
+                        stamps.record(page.id, asset.sha256, pageIndex, ocrLanguage, "preserved", message = "Candidate did not replace existing text")
+                        preservedTotal++
+                        addStatusSample(preservedPages, page.id)
+                        Log.i(TAG, "Preserved existing text layer/page OCR page=${page.id}")
+                    } else {
+                        repo.replaceOcrWords(page.id, words, notebook.language)
+                        stamps.record(page.id, asset.sha256, pageIndex, ocrLanguage,
+                            if (PdfOcrPolicy.isLowConfidence(candidateBoxes)) "partial" else "complete", acceptedWords = words)
+                        recognizedWords += words.size
+                        recognizedPages++
+                        if (candidateBoxes.isNotEmpty()) {
+                            meanConfidenceTotal += pageQuality.meanConfidence
+                            qualityPages++
+                        }
+                        if (PdfOcrPolicy.isLowConfidence(candidateBoxes)) {
+                            lowConfidenceTotal++
+                            addStatusSample(lowConfidencePages, page.id)
+                        }
+                    }
                 }
                 Log.i(TAG, "OCR page=${page.id} words=${words.size} language=${notebook.language}")
-                setProgress(Data.Builder().putInt(KEY_COMPLETED, pageOrder + 1).putInt(KEY_TOTAL, pdfPages.size).build())
+                setProgress(
+                    boundedStatusData(
+                        phase = PHASE_SAVING,
+                        currentPageId = page.id,
+                        completed = pageOrder + 1,
+                        total = pdfPages.size,
+                        retryCount = retryCount,
+                        lowConfidenceTotal = lowConfidenceTotal,
+                        lowConfidencePages = lowConfidencePages,
+                        preservedTotal = preservedTotal,
+                        preservedPages = preservedPages,
+                        recognizedWords = recognizedWords,
+                        recognizedPages = recognizedPages,
+                        meanConfidence = if (qualityPages == 0) null else meanConfidenceTotal / qualityPages,
+                    ),
+                )
             }
             }
         } catch (error: Throwable) {
             Log.e(TAG, "OCR failed notebook=$notebookId pageId=$requestedPageId language=${notebook.language}", error)
+            activePageId?.let { pageId ->
+                runCatching { stamps.record(pageId, activeSourceSha, activePageIndex, ocrLanguage, "failed", message = error.message) }
+            }
+            if (isStopped || error is CancellationException) {
+                emitCancellationProgress(lowConfidenceTotal, lowConfidencePages, preservedTotal, preservedPages)
+                return cancellationFailure("OCR canceled; completed pages were kept", lowConfidenceTotal, lowConfidencePages, preservedTotal, preservedPages)
+            }
             return Result.failure(
-                Data.Builder().putString(KEY_ERROR, error.message ?: error.javaClass.simpleName)
-                    .putBoolean(KEY_AUTOMATIC, automatic).build(),
+                boundedStatusData(
+                    phase = PHASE_FAILED,
+                    automatic = automatic,
+                    retryCount = retryCount,
+                    lowConfidenceTotal = lowConfidenceTotal,
+                    lowConfidencePages = lowConfidencePages,
+                    preservedTotal = preservedTotal,
+                    preservedPages = preservedPages,
+                    error = error.message ?: error.javaClass.simpleName,
+                ),
             )
         }
         return Result.success(
-            Data.Builder()
-                .putBoolean(KEY_AUTOMATIC, automatic)
-                .putInt(KEY_RECOGNIZED_WORDS, recognizedWords)
-                .putInt(KEY_RECOGNIZED_PAGES, recognizedPages)
-                .build(),
+            boundedStatusData(
+                phase = if (lowConfidenceTotal == 0) PHASE_COMPLETE else PHASE_LOW_CONFIDENCE,
+                automatic = automatic,
+                completed = pdfPages.size,
+                total = pdfPages.size,
+                retryCount = retryCount,
+                lowConfidenceTotal = lowConfidenceTotal,
+                lowConfidencePages = lowConfidencePages,
+                preservedTotal = preservedTotal,
+                preservedPages = preservedPages,
+                recognizedWords = recognizedWords,
+                recognizedPages = recognizedPages,
+                meanConfidence = if (qualityPages == 0) 0f else meanConfidenceTotal / qualityPages,
+                message = if (lowConfidenceTotal == 0) "Recognition completed" else "Recognition completed; review or retry low-confidence pages",
+            ),
         )
     }
 
@@ -139,7 +272,96 @@ class PdfOcrWorker(
         const val KEY_RECOGNIZED_WORDS = "recognized_words"
         const val KEY_RECOGNIZED_PAGES = "recognized_pages"
         const val KEY_AUTOMATIC = "automatic"
-        private val BUNDLED_MODELS = setOf("eng", "ara")
+        const val KEY_PHASE = "phase"
+        const val KEY_CURRENT_PAGE = "current_page"
+        const val KEY_RETRY_COUNT = "retry_count"
+        const val KEY_LOW_CONFIDENCE_COUNT = "low_confidence_count"
+        const val KEY_LOW_CONFIDENCE_TOTAL = "low_confidence_total"
+        const val KEY_LOW_CONFIDENCE_PAGES = "low_confidence_pages"
+        const val KEY_PRESERVED_TOTAL = "preserved_total"
+        const val KEY_PRESERVED_PAGES = "preserved_pages"
+        const val KEY_MEAN_CONFIDENCE = "mean_confidence"
+        const val KEY_MESSAGE = "message"
+        const val PHASE_RENDERING = "rendering"
+        const val PHASE_RECOGNIZING = "recognizing"
+        const val PHASE_SAVING = "saving"
+        const val PHASE_COMPLETE = "complete"
+        const val PHASE_LOW_CONFIDENCE = "low_confidence"
+        const val PHASE_CANCELED = "canceled"
+        const val PHASE_FAILED = "failed"
+        const val MAX_STATUS_SAMPLE_IDS = 32
+        const val MAX_STATUS_ID_CHARS = 64
+        const val MAX_STATUS_TEXT_CHARS = 512
+        private val BUNDLED_MODELS = setOf("eng", "ara", "urd")
+
+        internal fun shouldPersistCandidate(
+            embeddedText: String,
+            existingWords: List<com.hashim.notepad.data.OcrWord>,
+            candidate: List<OcrBox>,
+            language: String,
+            embeddedNeedsOcr: Boolean = false,
+            candidateInPageCoordinates: List<OcrBox> = candidate,
+            repairLegacyGeometry: Boolean = false,
+        ): Boolean {
+            if (!embeddedNeedsOcr && !PdfOcrPolicy.shouldPersistOverEmbeddedText(embeddedText, candidate)) return false
+            if (candidate.isEmpty()) return false
+            if (repairLegacyGeometry && existingWords.isNotEmpty() &&
+                candidateInPageCoordinates.all { it.right > it.left && it.bottom > it.top } &&
+                existingWords.map { it.text }.sorted() == candidate.map { it.text }.sorted()) return true
+            return if (existingWords.isNotEmpty()) {
+                // Both geometry sets must be in PDF points. Comparing bitmap pixels against stored points is invalid.
+                PdfOcrPolicy.shouldReplaceExistingOcr(existingWords, candidateInPageCoordinates, language)
+            } else {
+                true
+            }
+        }
+
+        /** Keep WorkManager payloads safely below Data's 10 KiB limit, even for very large OCR books. */
+        internal fun boundedStatusData(
+            phase: String? = null,
+            completed: Int? = null,
+            total: Int? = null,
+            currentPageId: String? = null,
+            retryCount: Int? = null,
+            lowConfidenceTotal: Int = 0,
+            lowConfidencePages: List<String> = emptyList(),
+            preservedTotal: Int = 0,
+            preservedPages: List<String> = emptyList(),
+            recognizedWords: Int? = null,
+            recognizedPages: Int? = null,
+            meanConfidence: Float? = null,
+            message: String? = null,
+            error: String? = null,
+            automatic: Boolean? = null,
+        ): Data {
+            val builder = Data.Builder()
+            phase?.let { builder.putString(KEY_PHASE, boundedText(it)) }
+            completed?.let { builder.putInt(KEY_COMPLETED, it.coerceAtLeast(0)) }
+            total?.let { builder.putInt(KEY_TOTAL, it.coerceAtLeast(0)) }
+            currentPageId?.let { builder.putString(KEY_CURRENT_PAGE, boundedId(it)) }
+            retryCount?.let { builder.putInt(KEY_RETRY_COUNT, it.coerceAtLeast(0)) }
+            builder.putInt(KEY_LOW_CONFIDENCE_COUNT, lowConfidenceTotal.coerceAtLeast(0))
+            builder.putInt(KEY_LOW_CONFIDENCE_TOTAL, lowConfidenceTotal.coerceAtLeast(0))
+            builder.putStringArray(KEY_LOW_CONFIDENCE_PAGES, boundedSamples(lowConfidencePages))
+            builder.putInt(KEY_PRESERVED_TOTAL, preservedTotal.coerceAtLeast(0))
+            builder.putStringArray(KEY_PRESERVED_PAGES, boundedSamples(preservedPages))
+            recognizedWords?.let { builder.putInt(KEY_RECOGNIZED_WORDS, it.coerceAtLeast(0)) }
+            recognizedPages?.let { builder.putInt(KEY_RECOGNIZED_PAGES, it.coerceAtLeast(0)) }
+            meanConfidence?.let { builder.putFloat(KEY_MEAN_CONFIDENCE, it.coerceIn(0f, 100f)) }
+            message?.let { builder.putString(KEY_MESSAGE, boundedText(it)) }
+            error?.let { builder.putString(KEY_ERROR, boundedText(it)) }
+            automatic?.let { builder.putBoolean(KEY_AUTOMATIC, it) }
+            return builder.build()
+        }
+
+        private fun boundedSamples(ids: List<String>): Array<String?> =
+            ids.asSequence().filter { it.length <= MAX_STATUS_ID_CHARS }
+                .take(MAX_STATUS_SAMPLE_IDS).toList().toTypedArray<String?>()
+
+        private fun boundedId(value: String): String = boundedText(value, MAX_STATUS_ID_CHARS)
+
+        private fun boundedText(value: String, limit: Int = MAX_STATUS_TEXT_CHARS): String =
+            value.take(limit)
 
         /** Same unique name the reader uses, so its progress bar shows background work too. */
         fun uniqueWorkName(notebookId: String) = "pdf-ocr-$notebookId"
@@ -161,8 +383,52 @@ class PdfOcrWorker(
         }
     }
 
-    private fun failure(message: String): Result {
+    private fun failure(message: String, phase: String = PHASE_FAILED): Result {
         Log.e(TAG, message)
-        return Result.failure(Data.Builder().putString(KEY_ERROR, message).build())
+        return Result.failure(boundedStatusData(phase = phase, error = message))
     }
+
+    private fun addStatusSample(target: MutableList<String>, pageId: String) {
+        if (target.size < MAX_STATUS_SAMPLE_IDS && pageId.length <= MAX_STATUS_ID_CHARS) target += pageId
+    }
+
+    private suspend fun emitCancellationProgress(
+        lowConfidenceTotal: Int,
+        lowConfidencePages: List<String>,
+        preservedTotal: Int,
+        preservedPages: List<String>,
+    ) {
+        withContext(NonCancellable) {
+            runCatching {
+                setProgress(
+                    boundedStatusData(
+                        phase = PHASE_CANCELED,
+                        lowConfidenceTotal = lowConfidenceTotal,
+                        lowConfidencePages = lowConfidencePages,
+                        preservedTotal = preservedTotal,
+                        preservedPages = preservedPages,
+                        message = "Recognition canceled; completed pages were kept",
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun cancellationFailure(
+        message: String,
+        lowConfidenceTotal: Int,
+        lowConfidencePages: List<String>,
+        preservedTotal: Int,
+        preservedPages: List<String>,
+    ): Result = Result.failure(
+        boundedStatusData(
+            phase = PHASE_CANCELED,
+            lowConfidenceTotal = lowConfidenceTotal,
+            lowConfidencePages = lowConfidencePages,
+            preservedTotal = preservedTotal,
+            preservedPages = preservedPages,
+            message = message,
+            error = message,
+        ),
+    )
 }

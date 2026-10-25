@@ -1,6 +1,8 @@
 package com.hashim.notepad.pdf
 
+import com.hashim.notepad.data.OcrWord
 import kotlin.math.abs
+import kotlin.math.ln
 
 internal object PdfOcrPolicy {
     private const val MIN_ARABIC_WORDS_FOR_RETRY = 3
@@ -11,6 +13,18 @@ internal object PdfOcrPolicy {
     private const val MIN_MIXED_LATIN_LETTERS = 1
     private const val LINE_EVIDENCE_RATIO = 1.15f
     private const val CONFIDENCE_TIE_BREAK = 15f
+    private const val LOW_CONFIDENCE_MEAN = 55f
+    // A retry must still lead on confidence/completeness, but 0.08 rejects the recorded strong two/three-word
+    // candidates (their leads are 0.071 and 0.045 respectively). Keep a bounded, meaningful 0.04 lead.
+    private const val MIN_CANDIDATE_REPLACEMENT_MARGIN = 0.04f
+
+    data class CandidateQuality(
+        val wordCount: Int,
+        val scriptWordCount: Int,
+        val characterCount: Int,
+        val meanConfidence: Float,
+        val score: Float,
+    )
 
     /** 300 dpi for every script: on the bench Arabic at 300 dpi + preprocessing scored higher than 200 dpi, and Nastaliq needs the x-height. */
     fun renderDpi(language: String): Int = 300
@@ -25,6 +39,81 @@ internal object PdfOcrPolicy {
 
     fun shouldFailWhenNoWords(requestedPage: Boolean, wordCount: Int): Boolean =
         requestedPage && wordCount == 0
+
+    /** A page can be searchable while still needing a visible review/retry hint. */
+    fun isLowConfidence(words: List<OcrBox>): Boolean =
+        words.isNotEmpty() && candidateQuality(words).meanConfidence < LOW_CONFIDENCE_MEAN
+
+    fun lowConfidenceThreshold(): Float = LOW_CONFIDENCE_MEAN
+
+    /**
+     * Do not replace an already-recognized page merely because a forced retry returned text. The retry must have a
+     * meaningful quality lead in the requested script; this keeps a noisy PSM/model pass from destroying good text.
+     */
+    fun shouldReplaceExistingOcr(existing: List<OcrWord>, candidate: List<OcrBox>, language: String): Boolean {
+        if (candidate.isEmpty()) return false
+        if (existing.isEmpty()) return true
+        val candidateScore = candidateQuality(candidate, language).score
+        val existingScore = existingCandidateQuality(existing, language).score
+        if (candidateScore < existingScore + MIN_CANDIDATE_REPLACEMENT_MARGIN) return false
+        return hasConservativeSpatialCoverage(candidate, existing.map { word ->
+            OcrBox(word.text, word.left.toInt(), word.top.toInt(), word.right.toInt(), word.bottom.toInt(), word.confidence)
+        })
+    }
+
+    /** Embedded text is retained when it is substantial; OCR is not a blind replacement for a usable text layer. */
+    fun shouldPersistOverEmbeddedText(embeddedText: String, candidate: List<OcrBox>): Boolean =
+        candidate.isNotEmpty() && !hasSubstantialEmbeddedText(embeddedText)
+
+    private fun hasSubstantialEmbeddedText(embeddedText: String): Boolean =
+        !OcrGeometry.isScannedPage(embeddedText) && embeddedText.count { !it.isWhitespace() } >= 20
+
+    fun candidateQuality(words: List<OcrBox>, language: String? = null): CandidateQuality =
+        candidateQualityInternal(
+            wordCount = words.size,
+            scriptWordCount = words.count { isExpectedScript(it.text, language) },
+            characterCount = words.sumOf { it.text.codePointCount(0, it.text.length) },
+            meanConfidence = words.map { it.confidence.coerceIn(0f, 100f) }.average().takeUnless { it.isNaN() }?.toFloat() ?: 0f,
+        )
+
+    /** Mean confidence for the requested script, with zero meaning no script-valid words were recognized. */
+    fun scriptMeanConfidence(words: List<OcrBox>, language: String): Float {
+        val expected = words.filter { isExpectedScript(it.text, language) }
+        return expected.map { it.confidence.coerceIn(0f, 100f) }
+            .average().takeUnless { it.isNaN() }?.toFloat() ?: 0f
+    }
+
+    private fun existingCandidateQuality(words: List<OcrWord>, language: String? = null): CandidateQuality =
+        candidateQualityInternal(
+            wordCount = words.size,
+            scriptWordCount = words.count { isExpectedScript(it.text, language) },
+            characterCount = words.sumOf { it.text.codePointCount(0, it.text.length) },
+            meanConfidence = words.map { it.confidence.coerceIn(0f, 100f) }.average().takeUnless { it.isNaN() }?.toFloat() ?: 0f,
+        )
+
+    private fun candidateQualityInternal(
+        wordCount: Int,
+        scriptWordCount: Int,
+        characterCount: Int,
+        meanConfidence: Float,
+    ): CandidateQuality {
+        val countEvidence = (ln((wordCount + 1).toDouble()) / ln(9.0)).toFloat().coerceIn(0f, 1f)
+        val scriptEvidence = if (wordCount == 0) 0f else scriptWordCount.toFloat() / wordCount
+        val textEvidence = (characterCount / 80f).coerceIn(0f, 1f)
+        // Confidence leads, while word/script/text evidence prevents a short high-confidence hallucination from
+        // replacing a longer, coherent page. This is a selection score, not an accuracy claim.
+        val score = (meanConfidence / 100f) * 0.55f + countEvidence * 0.2f + scriptEvidence * 0.15f + textEvidence * 0.1f
+        return CandidateQuality(wordCount, scriptWordCount, characterCount, meanConfidence, score)
+    }
+
+    private fun isExpectedScript(text: String, language: String?): Boolean {
+        val code = language?.lowercase()?.substringBefore('+').orEmpty()
+        return when (code) {
+            "ara", "urd", "fas", "ar", "ur", "fa" -> containsArabicScript(text)
+            "eng", "en" -> isLatinWord(text)
+            else -> true
+        }
+    }
 
     fun shouldRetryArabicWithSingleBlock(language: String, words: List<OcrBox>): Boolean =
         shouldRetryWithSingleBlock(language, words)
@@ -52,18 +141,22 @@ internal object PdfOcrPolicy {
     fun shouldRetryWithUrdu(language: String, words: List<OcrBox>, urduModelAvailable: Boolean): Boolean {
         if (!urduModelAvailable) return false
         if (!language.split('+').any { it == "ara" }) return false
-        val arabic = words.filter { word -> word.text.any { it in '\u0600'..'\u06ff' } }
-        if (arabic.isEmpty()) return true
-        return arabic.map { it.confidence }.average() < MIN_CONFIDENCE_TO_TRUST_ARABIC
+        val arabicMean = scriptMeanConfidence(words, "ara")
+        val wholePageMean = candidateQuality(words).meanConfidence
+        // The Arabic subset can look acceptable while Latin junk drags the whole mixed pass below the existing
+        // low-confidence policy. Retry that bounded local case, but do not retry a strong Arabic page unnecessarily.
+        return arabicMean < MIN_CONFIDENCE_TO_TRUST_ARABIC || wholePageMean < LOW_CONFIDENCE_MEAN
     }
 
     fun preferUrdu(arabicPass: List<OcrBox>, urduPass: List<OcrBox>): Boolean {
-        fun score(words: List<OcrBox>) = words.filter { w -> w.text.any { it in '\u0600'..'\u06ff' } }.sumOf { it.confidence.toDouble() }
-        return score(urduPass) > score(arabicPass)
+        val urduScore = candidateQuality(urduPass, "urd").score
+        val arabicScore = candidateQuality(arabicPass, "ara").score
+        return urduScore > arabicScore && hasConservativeSpatialCoverage(urduPass, arabicPass)
     }
 
     fun preferSingleBlock(automatic: List<OcrBox>, singleBlock: List<OcrBox>): Boolean =
-        arabicWordCount(singleBlock) > arabicWordCount(automatic)
+        arabicWordCount(singleBlock) > arabicWordCount(automatic) &&
+            hasConservativeSpatialCoverage(singleBlock, automatic)
 
     /** True for the Urdu primary pass; such pages also get a separate English pass merged by [mergeLatinWords]. */
     fun isUrduPass(language: String): Boolean = language.split('+').firstOrNull() == "urd"
@@ -78,7 +171,7 @@ internal object PdfOcrPolicy {
      */
     fun mergeLatinWords(urdu: List<OcrBox>, english: List<OcrBox>): List<OcrBox> {
         val accepted = english.filter { word ->
-            isLatinWord(word.text) && word.text.trim(*LATIN_PUNCTUATION).length >= 2 && word.confidence >= MIN_LATIN_CONFIDENCE
+            isMixedLatinOrLayoutToken(word.text) && word.confidence >= MIN_LATIN_CONFIDENCE
         }
         if (accepted.isEmpty()) return orderForReading(urdu)
         val keptUrdu = urdu.filter { word ->
@@ -130,12 +223,12 @@ internal object PdfOcrPolicy {
     /** True for English words and compact digits/punctuation emitted by the English pass. */
     internal fun isMixedLatinOrLayoutToken(text: String): Boolean {
         val value = text.trim()
-        if (value.isEmpty() || value.any { containsArabicScript(it.toString()) }) return false
+        if (value.isEmpty() || value.any(::isArabicScriptCharacter)) return false
         if (value.any { it.isLetter() && !isLatinLetter(it) }) return false
         if (value.any { !isLatinLayoutCharacter(it) }) return false
         val letters = value.count(::isLatinLetter)
-        val digits = value.any { it.isDigit() }
-        val punctuation = value.all { !it.isLetterOrDigit() }
+        val digits = value.any(::isUnicodeDecimalDigit)
+        val punctuation = value.all { !it.isLetterOrDigit() && !isCombiningMark(it) }
         return letters >= MIN_MIXED_LATIN_LETTERS || digits || punctuation
     }
 
@@ -143,7 +236,7 @@ internal object PdfOcrPolicy {
         if (text.any(::isLatinLetter)) MIN_MIXED_LATIN_CONFIDENCE else MIN_MIXED_LAYOUT_CONFIDENCE
 
     private fun isLatinLayoutCharacter(character: Char): Boolean =
-        (character.code < 128 && (character.isDigit() || character in LATIN_PUNCTUATION)) ||
+        isUnicodeDecimalDigit(character) || character in LATIN_PUNCTUATION ||
             isLatinLetter(character) || isCombiningMark(character) ||
             character in MIXED_LAYOUT_PUNCTUATION ||
             character == '\u2018' || character == '\u2019' || character == '\u2013' || character == '\u2014'
@@ -155,6 +248,15 @@ internal object PdfOcrPolicy {
         Character.getType(character.code) == Character.NON_SPACING_MARK.toInt() ||
             Character.getType(character.code) == Character.COMBINING_SPACING_MARK.toInt() ||
             Character.getType(character.code) == Character.ENCLOSING_MARK.toInt()
+
+    private fun isUnicodeDecimalDigit(character: Char): Boolean =
+        Character.getType(character.code) == Character.DECIMAL_DIGIT_NUMBER.toInt()
+
+    private fun isArabicScriptCharacter(character: Char): Boolean =
+        (Character.UnicodeScript.of(character.code) == Character.UnicodeScript.ARABIC &&
+            (character.isLetter() || isCombiningMark(character))) ||
+            (isCombiningMark(character) && (character.code in 0x0600..0x06FF ||
+                character.code in 0x0750..0x077F || character.code in 0x08A0..0x08FF))
 
     private enum class Script { ARABIC, LATIN }
 
@@ -172,7 +274,9 @@ internal object PdfOcrPolicy {
         return when {
             arabic.confidence - latin.confidence >= CONFIDENCE_TIE_BREAK -> Script.ARABIC
             latin.confidence - arabic.confidence >= CONFIDENCE_TIE_BREAK -> Script.LATIN
-            else -> null
+            arabic.confidence > latin.confidence -> Script.ARABIC
+            latin.confidence > arabic.confidence -> Script.LATIN
+            else -> Script.ARABIC
         }
     }
 
@@ -197,28 +301,19 @@ internal object PdfOcrPolicy {
      * database word index, text layer, and each box remain aligned for mixed Urdu/English pages.
      */
     fun orderForReading(words: List<OcrBox>): List<OcrBox> {
-        if (words.size < 2) return words
-        data class Line(val center: Float, val height: Int, val words: MutableList<OcrBox>)
-        val lines = mutableListOf<Line>()
-        words.sortedWith(compareBy<OcrBox> { (it.top + it.bottom) / 2f }.thenBy { it.left }).forEach { word ->
-            val center = (word.top + word.bottom) / 2f
-            val line = lines.lastOrNull { abs(center - it.center) <= 0.5f * maxOf(word.bottom - word.top, it.height) }
-            if (line == null) lines += Line(center, (word.bottom - word.top).coerceAtLeast(1), mutableListOf(word))
-            else line.words += word
-        }
-        return lines
-            .sortedBy { it.center }
-            .flatMap { line ->
-                val rtl = line.words.count { containsArabicScript(it.text) } * 2 >= line.words.size
-                if (rtl) line.words.sortedByDescending { it.right } else line.words.sortedBy { it.left }
-            }
+        return OcrReadingOrder.order(words, ::containsArabicScript)
     }
 
+    /**
+     * A predominantly Arabic/Urdu line is read from right to left, but a contiguous Latin phrase embedded in it is
+     * still read left to right. Sorting every box right-to-left reverses phrases such as "Chapter Two". Keep geometry
+     * and source text untouched; this is only an ordering operation.
+     */
     internal fun isLatinWord(text: String): Boolean =
-        text.any { it.code < 128 && it.isLetter() } && text.all { it.code < 128 }
+        isMixedLatinOrLayoutToken(text) && text.any(::isLatinLetter)
 
     internal fun containsArabicScript(text: String): Boolean =
-        text.any { it.code in 0x0600..0x06ff || it.code in 0x0750..0x077f || it.code in 0x08a0..0x08ff }
+        text.any(::isArabicScriptCharacter)
 
     /** Intersection area divided by the smaller box's area (0..1). */
     internal fun overlapOfSmaller(a: OcrBox, b: OcrBox): Float {
@@ -229,13 +324,57 @@ internal object PdfOcrPolicy {
         return (width.toLong() * height).toFloat() / maxOf(1L, smaller)
     }
 
+    /**
+     * A retry may win on confidence only when it still covers most of the baseline's box extent and line span.
+     * This is deliberately conservative: a narrower or single-line fragment must not replace a complete page.
+     */
+    private fun hasConservativeSpatialCoverage(candidate: List<OcrBox>, baseline: List<OcrBox>): Boolean {
+        if (candidate.isEmpty()) return false
+        if (baseline.isEmpty()) return true
+        val candidateExtent = boxExtent(candidate)
+        val baselineExtent = boxExtent(baseline)
+        val horizontal = coveredInterval(candidateExtent.left, candidateExtent.right, baselineExtent.left, baselineExtent.right)
+        val vertical = coveredInterval(candidateExtent.top, candidateExtent.bottom, baselineExtent.top, baselineExtent.bottom)
+        val baselineLines = visualLineCount(baseline)
+        val candidateLines = visualLineCount(candidate)
+        return horizontal >= MIN_RETRY_AXIS_COVERAGE &&
+            vertical >= MIN_RETRY_AXIS_COVERAGE &&
+            candidateLines >= (baselineLines - 1).coerceAtLeast(1)
+    }
+
+    private data class BoxExtent(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    private fun boxExtent(words: List<OcrBox>): BoxExtent = BoxExtent(
+        left = words.minOf { it.left },
+        top = words.minOf { it.top },
+        right = words.maxOf { it.right },
+        bottom = words.maxOf { it.bottom },
+    )
+
+    private fun coveredInterval(candidateStart: Int, candidateEnd: Int, baselineStart: Int, baselineEnd: Int): Float {
+        val baselineLength = (baselineEnd - baselineStart).coerceAtLeast(1)
+        val intersection = (minOf(candidateEnd, baselineEnd) - maxOf(candidateStart, baselineStart)).coerceAtLeast(0)
+        return intersection.toFloat() / baselineLength
+    }
+
+    private fun visualLineCount(words: List<OcrBox>): Int {
+        val centers = mutableListOf<Float>()
+        words.sortedBy { (it.top + it.bottom) / 2f }.forEach { word ->
+            val center = (word.top + word.bottom) / 2f
+            val height = (word.bottom - word.top).coerceAtLeast(1)
+            if (centers.none { abs(center - it) <= maxOf(6f, height * 0.5f) }) centers += center
+        }
+        return centers.size
+    }
+
     private const val MIN_CONFIDENCE_TO_TRUST_ARABIC = 65.0
     private const val MIN_LATIN_CONFIDENCE = 80f
     private const val MIN_OVERLAP = 0.4f
     private const val MIN_REGION_OVERLAP = 0.25f
+    private const val MIN_RETRY_AXIS_COVERAGE = 0.65f
     private val LATIN_PUNCTUATION = charArrayOf('.', ',', ';', ':', '(', ')', '[', ']', '"', '\'')
-    private val MIXED_LAYOUT_PUNCTUATION = charArrayOf('!', '?', '&', '%', '/', '+', '-')
+    private val MIXED_LAYOUT_PUNCTUATION = charArrayOf('!', '?', '&', '%', '/', '+', '-', '_', '=', '#', '@')
 
     private fun arabicWordCount(words: List<OcrBox>): Int =
-        words.count { word -> word.text.any { it in '\u0600'..'\u06ff' } }
+        words.count { word -> containsArabicScript(word.text) }
 }

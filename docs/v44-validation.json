@@ -1,0 +1,68 @@
+{
+  "status": "PARTIAL: implementation and host/build checks verified; compatible installation and physical-device checks blocked",
+  "created_utc": "2026-10-24T12:46:13.819243+00:00",
+  "base_commit": "7c28a82f1ad50d97afceba0f7cf5bc4bc41f7499",
+  "branch": "local/v44-hold-copy",
+  "version_code": 44,
+  "version_name": "0.19.0-holdcopy1",
+  "package": "com.hashim.notepad.fullpreview",
+  "tests": {
+    "tests": 480,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 472
+  },
+  "focused_cases_in_final_complete_suite": {
+    "tests": 50,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "skipped_cases": [
+    "com.hashim.notepad.ui.shots.ReaderPhoneShots.reader_phone_dark",
+    "com.hashim.notepad.ui.shots.ReaderPhoneShots.reader_phone_light",
+    "com.hashim.notepad.ui.shots.ReaderPhoneShots.reader_pair_picker",
+    "com.hashim.notepad.ui.shots.ReaderRtlShots.reader_phone_rtl",
+    "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_sidebar_tablet",
+    "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_tablet_light",
+    "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_split_tablet",
+    "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_tablet_dark"
+  ],
+  "native_skips": "Eight inherited native PDF reader screenshot fixtures; not passed tests",
+  "preview_assembly": "PASS, task-only unsigned inspection override",
+  "native_qa_instrumentation_compilation": "PASS, not device execution",
+  "apk_inspection": {
+    "path": "/home/ubuntu/projects/INKLOOM/app/build/outputs/apk/preview/app-preview-unsigned.apk",
+    "package": "com.hashim.notepad.fullpreview",
+    "version_code": 44,
+    "version_name": "0.19.0-holdcopy1",
+    "min_sdk": 29,
+    "target_sdk": 36,
+    "compile_sdk": 37,
+    "abis": [
+      "arm64-v8a"
+    ],
+    "size_bytes": 36397777,
+    "size_mib": 34.71,
+    "sha256": "720553941e0c58d8b110255d8825dc1bd0b95baebd50df6308753b408c07905a",
+    "zip_crc_ok": true,
+    "zip_alignment_16kb": true,
+    "signature": "UNSIGNED",
+    "compatible_update_verified": false,
+    "distributed": false,
+    "new_debug_keystore_created": false
+  },
+  "compatible_preview_signer_verified": false,
+  "private_preview_signer_present": false,
+  "local_supabase_client_configuration_restored": false,
+  "physical_device_validation": false,
+  "native_magnifier_rendering_validated": false,
+  "typed_long_press_test_limit": "Test-only Magnifier rendering shim for missing Robolectric window Surface; native field/gesture/selection/clipboard run",
+  "review": "Prior stale-selection blocker fixed; independent targeted review approved the new-press invalidation and normal-release preservation",
+  "test_recovery": "Inherited subject test raced the initial SQLite/Flow tab load; observable tab wait added in test only; final complete suite passed",
+  "git_committed": false,
+  "github_pushed": false,
+  "live_backend_changed": false,
+  "private_notes_inspected_or_uploaded": false
+}

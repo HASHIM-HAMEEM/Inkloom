@@ -132,6 +132,7 @@ internal suspend fun searchPageSidebar(
         pages = pages,
         query = query,
         loadOcrWords = { pageId -> repo.ocrWords(pageId) },
+        sourceRevision = asset.sha256,
     ) { hit ->
         results = results + hit
         onResults(results)

@@ -1,0 +1,3 @@
+# Tesseract TSV rows retain a final tab for an empty text column.
+# This is a field delimiter, not removable formatting whitespace.
+app/src/test/resources/ocr-v46/*.tsv whitespace=-blank-at-eol

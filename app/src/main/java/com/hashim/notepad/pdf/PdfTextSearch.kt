@@ -38,7 +38,7 @@ internal object PdfSearchResultKey {
 }
 
 object PdfTextCache {
-    const val GEOMETRY_CACHE_VERSION = 3
+    const val GEOMETRY_CACHE_VERSION = 4
 
     private val memory = object : LruCache<String, PdfGeometryTextLayer>(16 * 1024) {
         override fun sizeOf(key: String, value: PdfGeometryTextLayer): Int =
@@ -46,8 +46,8 @@ object PdfTextCache {
     }
     private var initializedCacheRoot: String? = null
 
-    internal fun memoryCacheKey(assetId: String, pageIndex: Int): String =
-        "v$GEOMETRY_CACHE_VERSION:$assetId:$pageIndex"
+    internal fun memoryCacheKey(assetId: String, pageIndex: Int, sourceRevision: String = ""): String =
+        "v$GEOMETRY_CACHE_VERSION:$assetId:$pageIndex" + if (sourceRevision.isEmpty()) "" else ":$sourceRevision"
 
     fun clearStaleCacheVersions(context: Context) {
         synchronized(memory) {
@@ -61,14 +61,15 @@ object PdfTextCache {
         context: Context,
         assetId: String,
         pageIndex: Int,
+        sourceRevision: String = "",
         load: () -> PdfGeometryTextLayer,
     ): PdfGeometryTextLayer {
-        val key = memoryCacheKey(assetId, pageIndex)
+        val key = memoryCacheKey(assetId, pageIndex, sourceRevision)
         synchronized(memory) {
             ensureCurrentCacheVersion(context)
             memory.get(key)?.let { return it }
         }
-        val digest = MessageDigest.getInstance("SHA-256").digest(assetId.toByteArray())
+        val digest = MessageDigest.getInstance("SHA-256").digest("$assetId\u0000$sourceRevision".toByteArray())
             .joinToString("") { "%02x".format(it) }
         val versionRoot = File(File(context.cacheDir, "pdf-text"), "v$GEOMETRY_CACHE_VERSION")
         val file = File(File(versionRoot, digest), "$pageIndex.gtext")
@@ -224,21 +225,19 @@ suspend fun searchPdfText(
     pages: List<Page>,
     query: String,
     loadOcrWords: suspend (String) -> List<OcrWord> = { emptyList() },
+    sourceRevision: String = "",
     onHit: suspend (PdfTextSearchHit) -> Unit,
 ) = withContext(PdfiumDispatcher.dispatcher) {
-    PdfSourceCache.withSource(context, file, password) { source ->
+    PdfSourceCache.withSource(context, file, password, sourceRevision) { source ->
         pages.forEachIndexed { pageNumber, page ->
             coroutineContext.ensureActive()
             val pdfIndex = page.pdfPageIndex ?: pageNumber
             val ocrWords = loadOcrWords(page.id)
-            val hits = if (ocrWords.isNotEmpty()) {
-                findOcrWordHits(page.id, pdfIndex, ocrWords, query)
-            } else {
-                val layer = PdfTextCache.getOrLoad(context, assetId, pdfIndex) {
-                    source.textGeometry(pdfIndex)
-                }
-                findPdfTextHits(page.id, pdfIndex, layer, query)
+            val embeddedLayer = PdfTextCache.getOrLoad(context, assetId, pdfIndex, sourceRevision) {
+                source.textGeometry(pdfIndex)
             }
+            val selectedLayer = preferOcrTextLayer(ocrWords, page.heightPt) { embeddedLayer }
+            val hits = findPdfTextHits(page.id, pdfIndex, selectedLayer, query)
             hits.forEach { hit ->
                 onHit(hit)
             }
@@ -251,16 +250,28 @@ suspend fun loadPdfTextLayer(
     assetId: String,
     pageIndex: Int,
     loadOcrWords: suspend () -> List<OcrWord>,
+    pageHeightPt: Float? = null,
+    sourceRevision: String = "",
     loadEmbeddedText: () -> PdfGeometryTextLayer,
 ): PdfGeometryTextLayer {
     val words = loadOcrWords()
-    return preferOcrTextLayer(words) {
-        PdfTextCache.getOrLoad(context, assetId, pageIndex, loadEmbeddedText)
+    return preferOcrTextLayer(words, pageHeightPt) {
+        PdfTextCache.getOrLoad(context, assetId, pageIndex, sourceRevision, loadEmbeddedText)
     }
 }
 
 internal fun preferOcrTextLayer(
     words: List<OcrWord>,
+    pageHeightPt: Float? = null,
     loadEmbeddedText: () -> PdfGeometryTextLayer,
-): PdfGeometryTextLayer =
-    if (words.isNotEmpty()) OcrGeometry.toTextLayer(words) else loadEmbeddedText()
+): PdfGeometryTextLayer {
+    if (words.isEmpty()) return loadEmbeddedText()
+    val embedded = runCatching(loadEmbeddedText).getOrNull()
+    return if (embedded != null && OcrMixedPage.isUsable(embedded)) {
+        if (pageHeightPt != null && OcrMixedPage.needsRecognition(embedded, pageHeightPt)) {
+            OcrMixedPage.combine(embedded, words)
+        } else embedded
+    } else {
+        OcrGeometry.toTextLayer(words)
+    }
+}

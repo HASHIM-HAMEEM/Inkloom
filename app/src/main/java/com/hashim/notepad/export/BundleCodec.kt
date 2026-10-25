@@ -180,8 +180,10 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
             val journalRefs = if (version >= 2) json.optJSONArray("journal_refs") ?: m.optJSONArray("journal_refs") ?: JSONArray() else JSONArray()
             val strokeData = mutableMapOf<String, ByteArray>()
             val journalData = mutableMapOf<String, ByteArray>()
-            if (version >= 2) forEach(strokeRefs) { ref -> strokeData[ref.getString("id")] = entries.getValue(ref.getString("entry")).readBytes() }
-            if (version >= 2) forEach(journalRefs) { ref -> journalData[ref.getString("id")] = entries.getValue(ref.getString("entry")).readBytes() }
+            if (version >= 2) {
+                readBlobRefs(strokeRefs, entries, strokeData)
+                readBlobRefs(journalRefs, entries, journalData)
+            }
             else entries.filterKeys { it.startsWith("strokes/") && it.endsWith(".npik") }.forEach { (name, file) ->
                 val pageId = name.removePrefix("strokes/").removeSuffix(".npik")
                 val row = JSONObject().put("id", UUID.randomUUID().toString()).put("page_id", pageId).put("layer", 0).put("revision", 1).put("stroke_count", 0).put("updated_at", System.currentTimeMillis())
@@ -191,15 +193,28 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
                 }
             }
             validateBundle(tables, assetFiles, strokeRefs, journalRefs, entries, primaryId)
-            val installed = installFiles(stage, tables, assetFiles, entries)
             val db = repo.helper.writableDatabase
             checkNoUnrelatedOverwrite(db, tables.getJSONArray("notebooks"))
-            db.beginTransaction()
+            preflightInstallDestinations(tables, assetFiles)
             try {
-                importTables(db, tables, installed, strokeData, journalData)
-                db.setTransactionSuccessful()
-            } finally { db.endTransaction() }
-            if (version == 1) restoreLegacyLabels(m, primaryId)
+                val createdFiles = mutableListOf<File>()
+                val installed = installFiles(stage, tables, assetFiles, entries, createdFiles)
+                try {
+                    db.beginTransaction()
+                    try {
+                        importTables(db, tables, installed, strokeData, journalData)
+                        if (version == 1) restoreLegacyLabels(db, m, primaryId)
+                        db.setTransactionSuccessful()
+                    } finally { db.endTransaction() }
+                } catch (failure: Throwable) {
+                    // The database transaction is authoritative. Remove only files created by this
+                    // import; pre-existing identical files were never added to createdFiles.
+                    createdFiles.asReversed().forEach { it.delete() }
+                    throw failure
+                }
+            } catch (failure: Throwable) {
+                throw failure
+            }
             repo.changed()
             primaryId
         } finally { stage.deleteRecursively() }
@@ -232,13 +247,18 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
         forEach(journals) { j -> require(entries.containsKey(j.getString("entry"))) { "Missing ink history bytes" } }
     }
 
-    private fun installFiles(stage: File, tables: JSONObject, files: JSONArray, entries: Map<String, File>): Map<String, String> {
+    private fun installFiles(
+        stage: File,
+        tables: JSONObject,
+        files: JSONArray,
+        entries: Map<String, File>,
+        created: MutableList<File>,
+    ): Map<String, String> {
         val installed = mutableMapOf<String, String>()
-        val created = mutableListOf<File>()
         return try {
-            val assetsDir = File(context.filesDir, "assets").apply { mkdirs() }
+            val assetsDir = File(context.filesDir, "assets")
             forEach(files) { f ->
-                val destination = File(assetsDir, "bundle-${f.getString("id")}.bin").canonicalFile
+                val destination = BundleAssetPath.destinationForId(assetsDir, f.getString("id"))
                 installed[f.getString("id")] = destination.absolutePath
                 installNoOverwrite(entries.getValue(f.getString("entry")), destination, created)
             }
@@ -260,7 +280,34 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
                 recording.put("segments", normalized)
             }
             installed
-        } catch (e: Exception) { created.forEach { it.delete() }; throw e }
+        } catch (e: Exception) { created.asReversed().forEach { it.delete() }; throw e }
+    }
+
+    /** Validate every destination before creating an app directory or installing any bytes. */
+    private fun preflightInstallDestinations(tables: JSONObject, files: JSONArray) {
+        val destinations = hashSetOf<String>()
+        val assetsDir = File(context.filesDir, "assets")
+        forEach(files) { file ->
+            val destination = BundleAssetPath.destinationForId(assetsDir, file.getString("id"))
+            require(destinations.add(destination.path)) { "Duplicate asset destination: $destination" }
+        }
+        val recordings = tables.optJSONArray("recordings") ?: JSONArray()
+        val assetFiles = filesById(files)
+        forEach(recordings) { recording ->
+            val recordingId = recording.getString("id")
+            val segments = JSONArray(recording.optString("segments", "[]"))
+            for (index in 0 until segments.length()) {
+                val assetId = audioAssetId(recordingId, index)
+                val descriptor = assetFiles[assetId] ?: continue
+                val stored = segments.getString(index)
+                val safeName = if (File(stored).isAbsolute) {
+                    "segment-$index${File(stored).extension.takeIf { it.isNotBlank() }?.let { ".${it}" } ?: ".audio"}"
+                } else stored
+                val destination = AudioSegmentFiles.resolve(context.filesDir, recordingId, safeName)
+                    ?: throw IllegalArgumentException("Unsafe audio path")
+                require(destinations.add(destination.canonicalPath)) { "Duplicate asset destination: $destination" }
+            }
+        }
     }
 
     private fun importTables(db: SQLiteDatabase, t: JSONObject, installed: Map<String, String>, strokeData: Map<String, ByteArray>, journalData: Map<String, ByteArray>) {
@@ -319,11 +366,43 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
     private fun putBytes(zip: ZipOutputStream, name: String, bytes: ByteArray, total: LongArray) { require(bytes.size <= BundleLimits.MAX_ENTRY_BYTES); total[0] += bytes.size; require(total[0] <= BundleLimits.MAX_TOTAL_BYTES); zip.putNextEntry(ZipEntry(name)); zip.write(bytes); zip.closeEntry() }
     private fun putFile(zip: ZipOutputStream, name: String, file: File, total: LongArray) { require(file.length() <= BundleLimits.MAX_ENTRY_BYTES); zip.putNextEntry(ZipEntry(name)); file.inputStream().use { it.copyTo(zip) }; zip.closeEntry(); total[0] += file.length(); require(total[0] <= BundleLimits.MAX_TOTAL_BYTES) }
     private fun copyBounded(input: InputStream, output: OutputStream, limit: Long, already: Long): Long { val buffer = ByteArray(8192); var copied = 0L; while (true) { val n = input.read(buffer); if (n < 0) break; require(copied + n <= limit && already + copied + n <= BundleLimits.MAX_TOTAL_BYTES) { "Bundle entry exceeds size limit" }; output.write(buffer, 0, n); copied += n }; return copied }
-    private fun putBlobRows(db: SQLiteDatabase, zip: ZipOutputStream, sql: String, args: Array<String>, directory: String, refs: JSONArray, total: LongArray) { var index = 0; db.rawQuery(sql, args).use { c -> while (c.moveToNext()) { val id = c.getString(0); val bytes = c.getBlob(1); require(bytes.size.toLong() <= BundleLimits.MAX_ENTRY_BYTES) { "Blob row is too large" }; val entry = "$directory/${index++}.bin"; refs.put(JSONObject().put("id", id).put("entry", entry)); putBytes(zip, entry, bytes, total) } } }
+    private fun putBlobRows(db: SQLiteDatabase, zip: ZipOutputStream, sql: String, args: Array<String>, directory: String, refs: JSONArray, total: LongArray) { var index = 0; db.rawQuery(sql, args).use { c -> while (c.moveToNext()) { val id = c.getString(0); val bytes = c.getBlob(1); require(bytes.size.toLong() <= BundleLimits.MAX_ENTRY_BYTES) { "Blob row is too large" }; val entry = "$directory/${index++}.bin"; refs.put(JSONObject().put("id", id).put("entry", entry).put("byte_size", bytes.size).put("sha256", sha256(bytes))); putBytes(zip, entry, bytes, total) } } }
     private fun readJsonFile(file: File): String { require(file.length() <= BundleLimits.MAX_JSON_BYTES) { "Bundle JSON is too large" }; return file.readBytes().decodeToString() }
     private fun stageFile(stage: File, name: String): File { val safe = name.replace('/', '_').replace('\\', '_'); return File(stage, safe) }
-    private fun installNoOverwrite(source: File, destination: File, created: MutableList<File>) { destination.parentFile?.mkdirs(); if (destination.exists()) { require(destination.isFile && destination.length() == source.length() && sha256(destination).equals(sha256(source), true)) { "Refusing to overwrite existing asset: $destination" }; return }; source.copyTo(destination); created += destination }
-    private fun sha256(file: File): String { val digest = MessageDigest.getInstance("SHA-256"); file.inputStream().use { input -> val b = ByteArray(8192); while (true) { val n = input.read(b); if (n < 0) break; digest.update(b, 0, n) } }; return digest.digest().joinToString("") { "%02x".format(it) } }
+    private fun installNoOverwrite(source: File, destination: File, created: MutableList<File>) {
+        destination.parentFile?.mkdirs()
+        if (destination.exists()) {
+            require(destination.isFile && destination.length() == source.length() && sha256(destination).equals(sha256(source), true)) { "Refusing to overwrite existing asset: $destination" }
+            return
+        }
+        val temporary = File(destination.parentFile ?: error("Destination has no parent"), ".${destination.name}.${UUID.randomUUID()}.importing")
+        try {
+            source.copyTo(temporary, overwrite = false)
+            require(temporary.length() == source.length() && sha256(temporary).equals(sha256(source), true)) { "Imported file verification failed: $destination" }
+            require(temporary.renameTo(destination)) { "Could not install imported file: $destination" }
+            created += destination
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input -> val b = ByteArray(8192); while (true) { val n = input.read(b); if (n < 0) break; digest.update(b, 0, n) } }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun readBlobRefs(refs: JSONArray, entries: Map<String, File>, output: MutableMap<String, ByteArray>) {
+        forEach(refs) { ref ->
+            val file = entries[ref.getString("entry")] ?: throw IllegalArgumentException("Missing blob entry")
+            val bytes = file.readBytes()
+            if (ref.has("byte_size")) require(ref.getLong("byte_size") == bytes.size.toLong()) { "Blob size mismatch" }
+            if (ref.has("sha256")) require(ref.getString("sha256").equals(sha256(bytes), ignoreCase = true)) { "Blob checksum mismatch" }
+            require(output.put(ref.getString("id"), bytes) == null) { "Duplicate blob reference" }
+        }
+    }
     private fun jsonIds(a: JSONArray, key: String) = buildSet { forEach(a) { require(add(it.getString(key))) { "Duplicate $key" } } }
     private fun forEach(a: JSONArray, f: (JSONObject) -> Unit) { for (i in 0 until a.length()) f(a.getJSONObject(i)) }
     private fun filesById(a: JSONArray) = buildMap { forEach(a) { put(it.getString("id"), it) } }
@@ -339,16 +418,76 @@ class BundleCodec(private val context: Context, private val repo: NotePadReposit
         }
     }
 
-    private suspend fun restoreLegacyLabels(manifest: JSONObject, notebookId: String) {
+    private fun restoreLegacyLabels(db: SQLiteDatabase, manifest: JSONObject, notebookId: String) {
         val folder = manifest.optString("folder_name").trim().takeIf { it.isNotEmpty() && it != "null" }
         if (folder != null) {
-            val existing = repo.helper.readableDatabase.rawQuery("select id from folders where name = ? collate nocase and deleted_at is null limit 1", arrayOf(folder)).use { if (it.moveToFirst()) it.getString(0) else null }
-            repo.moveNotebookToFolder(notebookId, existing ?: repo.createFolder(folder))
+            val existing = db.rawQuery("select id from folders where name = ? collate nocase and deleted_at is null limit 1", arrayOf(folder)).use { if (it.moveToFirst()) it.getString(0) else null }
+            val folderId = existing ?: UUID.randomUUID().toString().also { id ->
+                val now = System.currentTimeMillis()
+                db.insertOrThrow("folders", null, ContentValues().apply {
+                    put("id", id); put("name", folder); putNull("color"); put("sort_order", 0)
+                    put("created_at", now); put("updated_at", now)
+                })
+                markInTransaction(db, "folders", id)
+            }
+            val changed = db.update("notebooks", ContentValues().apply {
+                put("folder_id", folderId); put("updated_at", System.currentTimeMillis())
+            }, "id = ? and deleted_at is null", arrayOf(notebookId))
+            require(changed == 1) { "Notebook is no longer available" }
+            markInTransaction(db, "notebooks", notebookId)
         }
         if (manifest.has("tags")) {
-            val tags = linkedSetOf<String>(); manifest.optJSONArray("tags")?.let { a -> for (i in 0 until a.length()) a.optString(i).trim().takeIf { it.isNotEmpty() }?.let { tags += repo.createTag(it) } }
-            repo.setNotebookTags(notebookId, tags)
+            val tagIds = linkedSetOf<String>()
+            manifest.optJSONArray("tags")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val name = a.optString(i).trim().takeIf { it.isNotEmpty() } ?: continue
+                    val existing = db.rawQuery("select id from tags where name = ? collate nocase and deleted_at is null limit 1", arrayOf(name)).use { if (it.moveToFirst()) it.getString(0) else null }
+                    tagIds += existing ?: UUID.randomUUID().toString().also { id ->
+                        val now = System.currentTimeMillis()
+                        db.insertOrThrow("tags", null, ContentValues().apply {
+                            put("id", id); put("name", name); putNull("color")
+                            put("created_at", now); put("updated_at", now)
+                        })
+                        markInTransaction(db, "tags", id)
+                    }
+                }
+            }
+            restoreLegacyNotebookTags(db, notebookId, tagIds)
         }
+    }
+
+    private fun restoreLegacyNotebookTags(db: SQLiteDatabase, notebookId: String, tagIds: Set<String>) {
+        val activeTags = db.rawQuery("select id from tags where deleted_at is null", null).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        require(activeTags.containsAll(tagIds)) { "A selected tag no longer exists" }
+        data class Link(val id: String, val tagId: String, val deleted: Boolean)
+        val links = db.rawQuery("select id, tag_id, deleted_at from notebook_tags where notebook_id = ?", arrayOf(notebookId)).use { c ->
+            buildList { while (c.moveToNext()) add(Link(c.getString(0), c.getString(1), !c.isNull(2))) }
+        }
+        val now = System.currentTimeMillis()
+        links.filter { !it.deleted && it.tagId !in tagIds }.forEach { link ->
+            db.update("notebook_tags", ContentValues().apply { put("deleted_at", now); put("updated_at", now) }, "id = ?", arrayOf(link.id))
+            markInTransaction(db, "notebook_tags", link.id)
+        }
+        tagIds.forEach { tagId ->
+            val link = links.firstOrNull { it.tagId == tagId }
+            if (link == null) {
+                val id = UUID.randomUUID().toString()
+                db.insertOrThrow("notebook_tags", null, ContentValues().apply {
+                    put("id", id); put("notebook_id", notebookId); put("tag_id", tagId)
+                    put("updated_at", now); putNull("deleted_at")
+                })
+                markInTransaction(db, "notebook_tags", id)
+            } else if (link.deleted) {
+                db.update("notebook_tags", ContentValues().apply { putNull("deleted_at"); put("updated_at", now) }, "id = ?", arrayOf(link.id))
+                markInTransaction(db, "notebook_tags", link.id)
+            }
+        }
+    }
+
+    private fun markInTransaction(db: SQLiteDatabase, table: String, rowId: String) {
+        db.execSQL("insert or ignore into outbox(table_name, row_id) values (?, ?)", arrayOf(table, rowId))
     }
 
     private fun legacyTables(root: JSONObject): JSONObject = JSONObject().apply {

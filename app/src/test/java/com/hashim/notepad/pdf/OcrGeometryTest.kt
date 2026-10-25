@@ -83,8 +83,97 @@ class OcrGeometryTest {
             PdfGeometryText.order("unrelated embedded text", emptyList())
         }
 
-        assertFalse(embeddedTextLoaded)
+        assertTrue(embeddedTextLoaded)
         assertEquals("لُغَةٌ", selectedText.text)
         assertEquals(10f, selectedText.characters.first().box.left, 0f)
+    }
+
+    @Test
+    fun usableEmbeddedGeometryWinsOverStaleCachedOcr() {
+        val ocrWord = OcrWord("page", 0, "weak cached OCR", 10f, 20f, 50f, 34f, 30f)
+        val source = "A substantial embedded text layer remains usable"
+        val embedded = PdfGeometryText.order(
+            source,
+            source.mapIndexed { index, _ -> PdfTextRect(index.toFloat(), 0f, index + 1f, 10f) },
+        )
+
+        val selected = preferOcrTextLayer(listOf(ocrWord)) { embedded }
+
+        assertEquals(source, selected.text)
+        assertEquals(embedded.characters, selected.characters)
+    }
+
+    @Test
+    fun brokenOrFailedEmbeddedLayerFallsBackToCachedOcr() {
+        val ocrWord = OcrWord("page", 0, "cached OCR", 10f, 20f, 50f, 34f, 30f)
+        val broken = PdfGeometryTextLayer(
+            "A substantial but geometrically broken embedded text layer",
+            listOf(GeometryTextChar("A", 0, 1, PdfTextRect(0f, 0f, 0f, 0f), emptyList(), 0)),
+        )
+
+        assertEquals("cached OCR", preferOcrTextLayer(listOf(ocrWord)) { broken }.text)
+        assertEquals("cached OCR", preferOcrTextLayer(listOf(ocrWord)) { error("embedded loader failed") }.text)
+    }
+
+    @Test
+    fun bitmapBoxesClampToPdfBoundsWithoutChangingCoordinateOrder() {
+        assertEquals(
+            PdfTextRect(0f, 0f, 100f, 200f),
+            OcrGeometry.bitmapRectToPdf(-10, 500, 200, -20, 100, 100, 100f, 200f),
+        )
+    }
+
+    @Test
+    fun productionMapperInverseMapsAllCornersAndRetainsQuad() {
+        val padded = OcrPreprocess.deskewTransform(320, 180, 2.5f)
+        val originalWord = OcrFloatRect(12f, 24f, 176f, 51f)
+        val processed = padded.originalToProcessed.mapRect(
+            originalWord.left,
+            originalWord.top,
+            originalWord.right,
+            originalWord.bottom,
+        )
+        val raw = OcrBox(
+            "word",
+            processed.rect.left.toInt(),
+            processed.rect.top.toInt(),
+            processed.rect.right.toInt(),
+            processed.rect.bottom.toInt(),
+            88f,
+        )
+
+        val mapped = OcrGeometry.processedBoxToOriginal(
+            raw,
+            padded.processedToOriginal,
+            originalWidth = 320,
+            originalHeight = 180,
+        )
+
+        assertTrue(mapped.left <= originalWord.left)
+        assertTrue(mapped.top <= originalWord.top)
+        assertTrue(mapped.right >= originalWord.right)
+        assertTrue(mapped.bottom >= originalWord.bottom)
+        val quad = requireNotNull(mapped.quad)
+        assertEquals(4, listOf(quad.topLeft, quad.topRight, quad.bottomRight, quad.bottomLeft).size)
+        assertTrue(listOf(quad.topLeft, quad.topRight, quad.bottomRight, quad.bottomLeft).all {
+            it.x in 0f..320f && it.y in 0f..180f
+        })
+    }
+
+    @Test
+    fun textLayerOffsetsUseUtf16EdgesWithoutSplittingSupplementaryCharacters() {
+        val layer = OcrGeometry.toTextLayer(
+            listOf(OcrWord("page", 0, "A😀ب", 10f, 20f, 80f, 34f, 91f)),
+        )
+        assertEquals("A😀ب", layer.text)
+        assertEquals(0, layer.characters[0].start)
+        assertEquals(1, layer.characters[0].end)
+        assertEquals("😀", layer.characters[1].text)
+        assertEquals(1, layer.characters[1].start)
+        assertEquals(3, layer.characters[1].end)
+        assertEquals("ب", layer.characters[2].text)
+        assertEquals(3, layer.characters[2].start)
+        assertEquals(4, layer.characters[2].end)
+        assertTrue(layer.characters.all { it.start < it.end })
     }
 }

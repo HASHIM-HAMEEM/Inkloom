@@ -116,13 +116,32 @@ class PdfOcrPolicyTest {
     }
 
     @Test
-    fun mergeKeepsStrongerUrduAndIgnoresTinyOrNonLatinEnglishWords() {
+    fun mergeKeepsStrongerUrduAndPreservesShortValidLatinOrLayoutTokens() {
         val urdu = OcrBox("پاکستان", 0, 0, 10, 10, 95f)
         val weakerLatin = OcrBox("ab", 0, 0, 10, 10, 85f)
         val singleLetter = OcrBox("a.", 30, 0, 35, 10, 99f)
         val notLatin = OcrBox("یہ", 40, 0, 50, 10, 99f)
-        assertEquals(listOf(urdu), PdfOcrPolicy.mergeLatinWords(listOf(urdu), listOf(weakerLatin, singleLetter, notLatin)))
+        assertEquals(listOf(singleLetter, urdu), PdfOcrPolicy.mergeLatinWords(listOf(urdu), listOf(weakerLatin, singleLetter, notLatin)))
         assertEquals(listOf(urdu), PdfOcrPolicy.mergeLatinWords(listOf(urdu), emptyList()))
+    }
+
+    @Test
+    fun urduMergeKeepsUnicodeDigitsCombiningLatinAndPunctuatedIdentifiersRaw() {
+        val tokens = listOf(
+            OcrBox("A", 0, 0, 10, 15, 90f),
+            OcrBox("A.", 12, 0, 25, 15, 90f),
+            OcrBox("١٤٢٨", 27, 0, 55, 15, 90f),
+            OcrBox("Imām", 57, 0, 90, 15, 90f),
+            OcrBox("Laqa\u0304ni", 92, 0, 130, 15, 90f),
+            OcrBox("A/A.", 132, 0, 165, 15, 90f),
+        )
+
+        assertEquals(tokens, PdfOcrPolicy.mergeLatinWords(emptyList(), tokens))
+        assertTrue(PdfOcrPolicy.isMixedLatinOrLayoutToken("A"))
+        assertTrue(PdfOcrPolicy.isMixedLatinOrLayoutToken("A."))
+        assertTrue(PdfOcrPolicy.isMixedLatinOrLayoutToken("١٤٢٨"))
+        assertTrue(PdfOcrPolicy.isMixedLatinOrLayoutToken("Imām"))
+        assertTrue(PdfOcrPolicy.isMixedLatinOrLayoutToken("A/A."))
     }
 
     @Test
@@ -218,11 +237,120 @@ class PdfOcrPolicyTest {
     }
 
     @Test
+    fun equalConfidenceIdenticalArabicAndLatinBoxesChooseOneDeterministicPrimary() {
+        val arabic = OcrBox("نص", 10, 10, 50, 30, 80f)
+        val latin = OcrBox("text", 10, 10, 50, 30, 80f)
+
+        assertEquals(listOf(arabic), PdfOcrPolicy.mergeSeparatedArabicAndLatin(listOf(arabic), listOf(latin)))
+        assertEquals(listOf(arabic), PdfOcrPolicy.mergeSeparatedArabicAndLatin(listOf(arabic), listOf(latin)))
+    }
+
+    @Test
     fun overlapIsMeasuredAgainstTheSmallerBox() {
         val big = OcrBox("x", 0, 0, 100, 10, 0f)
         val inside = OcrBox("y", 10, 0, 20, 10, 0f)
         val apart = OcrBox("z", 200, 0, 210, 10, 0f)
         assertEquals(1f, PdfOcrPolicy.overlapOfSmaller(big, inside), 0.001f)
         assertEquals(0f, PdfOcrPolicy.overlapOfSmaller(big, apart), 0.001f)
+    }
+
+    @Test
+    fun lowConfidenceGuidanceIsBoundedToNonEmptyWeakCandidates() {
+        assertFalse(PdfOcrPolicy.isLowConfidence(emptyList()))
+        assertTrue(PdfOcrPolicy.isLowConfidence(listOf(OcrBox("نص", 0, 0, 20, 20, 40f))))
+        assertFalse(PdfOcrPolicy.isLowConfidence(listOf(OcrBox("نص", 0, 0, 20, 20, 80f))))
+        assertEquals(55f, PdfOcrPolicy.lowConfidenceThreshold(), 0f)
+    }
+
+    @Test
+    fun weakForcedRetryCannotReplaceStrongerExistingOcr() {
+        val existing = listOf(
+            com.hashim.notepad.data.OcrWord("page", 0, "العربية", 0f, 0f, 50f, 20f, 94f),
+            com.hashim.notepad.data.OcrWord("page", 1, "لغة", 55f, 0f, 90f, 20f, 92f),
+        )
+        val weakRetry = listOf(
+            OcrBox("عع", 0, 0, 50, 20, 42f),
+            OcrBox("لل", 55, 0, 90, 20, 38f),
+        )
+        val strongRetry = listOf(
+            OcrBox("العربية", 0, 0, 50, 20, 97f),
+            OcrBox("لغة", 55, 0, 90, 20, 95f),
+            OcrBox("جميلة", 95, 0, 140, 20, 94f),
+        )
+        assertFalse(PdfOcrPolicy.shouldReplaceExistingOcr(existing, weakRetry, "ara+eng"))
+        assertTrue(PdfOcrPolicy.shouldReplaceExistingOcr(existing, strongRetry, "ara+eng"))
+    }
+
+    @Test
+    fun highConfidenceFragmentCannotReplaceExistingWordsWithWiderLineExtent() {
+        val existing = listOf(
+            com.hashim.notepad.data.OcrWord("page", 0, "العربية", 0f, 0f, 50f, 20f, 55f),
+            com.hashim.notepad.data.OcrWord("page", 1, "لغة", 0f, 40f, 50f, 60f, 55f),
+            com.hashim.notepad.data.OcrWord("page", 2, "جميلة", 0f, 80f, 50f, 100f, 55f),
+        )
+        val fragmentedRetry = listOf(
+            OcrBox("العربية", 0, 0, 50, 20, 99f),
+            OcrBox("لغة", 55, 0, 105, 20, 99f),
+            OcrBox("جميلة", 110, 0, 160, 20, 99f),
+            OcrBox("زيادة", 165, 0, 215, 20, 99f),
+        )
+
+        assertFalse(PdfOcrPolicy.shouldReplaceExistingOcr(existing, fragmentedRetry, "ara"))
+    }
+
+    @Test
+    fun singleBlockRetryKeepsBaselineWhenItOmitsMostLines() {
+        val automatic = listOf(
+            OcrBox("سطر", 0, 0, 40, 15, 60f),
+            OcrBox("ثان", 0, 30, 40, 45, 60f),
+            OcrBox("ثالث", 0, 60, 40, 75, 60f),
+        )
+        val fragmented = listOf(
+            OcrBox("سطر", 0, 0, 40, 15, 99f),
+            OcrBox("ثان", 45, 0, 85, 15, 99f),
+            OcrBox("ثالث", 90, 0, 130, 15, 99f),
+            OcrBox("رابع", 135, 0, 175, 15, 99f),
+        )
+
+        assertFalse(PdfOcrPolicy.preferSingleBlock(automatic, fragmented))
+    }
+
+    @Test
+    fun substantialEmbeddedTextIsNeverBlindlyReplaced() {
+        val candidate = listOf(OcrBox("noise", 0, 0, 40, 20, 99f))
+        assertFalse(PdfOcrPolicy.shouldPersistOverEmbeddedText("A usable embedded PDF text layer with context", candidate))
+        assertTrue(PdfOcrPolicy.shouldPersistOverEmbeddedText("", candidate))
+    }
+
+    @Test
+    fun strongEmbeddedTextWinsEvenWhenWeakExistingOcrWouldLoseToBetterCandidate() {
+        val existing = listOf(
+            com.hashim.notepad.data.OcrWord("page", 0, "weak", 0f, 0f, 40f, 20f, 30f),
+        )
+        val betterCandidate = listOf(
+            OcrBox("clean", 0, 0, 40, 20, 99f),
+            OcrBox("text", 45, 0, 80, 20, 99f),
+        )
+        assertFalse(
+            PdfOcrWorker.shouldPersistCandidate(
+                embeddedText = "A substantial embedded layer that is already usable for search",
+                existingWords = existing,
+                candidate = betterCandidate,
+                language = "eng",
+            ),
+        )
+    }
+
+    @Test
+    fun rtlLinePreservesInternalOrderOfContiguousLatinPhrase() {
+        val leftArabic = OcrBox("يسار", 0, 0, 35, 20, 90f)
+        val hello = OcrBox("Hello", 45, 0, 80, 20, 90f)
+        val world = OcrBox("World", 84, 0, 120, 20, 90f)
+        val rightArabic = OcrBox("يمين", 135, 0, 170, 20, 90f)
+
+        assertEquals(
+            listOf(rightArabic, hello, world, leftArabic),
+            PdfOcrPolicy.orderForReading(listOf(leftArabic, world, rightArabic, hello)),
+        )
     }
 }

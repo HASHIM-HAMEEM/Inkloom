@@ -1,0 +1,178 @@
+{
+  "status": "PARTIAL: implemented core corrections host-verified; advanced OCR/native/device/signing gates remain",
+  "created_utc": "2026-10-24T23:08:39.733478+00:00",
+  "base_commit": "7c28a82f1ad50d97afceba0f7cf5bc4bc41f7499",
+  "branch": "local/v47-ocr-audit",
+  "version_code": 47,
+  "version_name": "0.19.0-ocr1",
+  "package": "com.hashim.notepad.fullpreview",
+  "host_suite": {
+    "tests": 587,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 579
+  },
+  "focused_suite_before_two_final_mixed_tests": {
+    "tests": 154,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "preview_assembly": "PASS: task-only optimized unsigned inspection, not installable",
+  "instrumentation_compilation": "PASS: compiled, not executed",
+  "apk_inspection": {
+    "package": "com.hashim.notepad.fullpreview",
+    "version_code": 47,
+    "version_name": "0.19.0-ocr1",
+    "abis": [
+      "arm64-v8a"
+    ],
+    "size_bytes": 43903653,
+    "sha256": "d0d362bf0e5b6dca1327e23fe747b45830a1ad37f75db58730e4e7833648c205",
+    "zip_crc_ok": true,
+    "zip_alignment_16kb": true,
+    "signature": "UNSIGNED",
+    "bundled_model_assets_verified": [
+      {
+        "code": "eng",
+        "bytes": 4113088,
+        "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+        "source": "unchanged transferred v43 bundled asset",
+        "license": "Apache-2.0"
+      },
+      {
+        "code": "ara",
+        "bytes": 1432056,
+        "sha256": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729",
+        "source": "unchanged transferred v43 bundled asset",
+        "license": "Apache-2.0"
+      },
+      {
+        "code": "urd",
+        "bytes": 7994323,
+        "sha256": "65af3f6e50a3c3df15d7b405aab5d467e53433207745c8f5be5b8ff1a58a67c8",
+        "source": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/urd.traineddata",
+        "license": "Apache-2.0"
+      }
+    ],
+    "elf_load_alignment": [
+      {
+        "library": "lib/arm64-v8a/libandroidx.graphics.path.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libdigitalink.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libgraphics-core.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libink.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libjpeg.so",
+        "load_alignment_bytes": [
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libleptonica.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpdfium.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpdfiumandroid.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libpngx.so",
+        "load_alignment_bytes": [
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      },
+      {
+        "library": "lib/arm64-v8a/libtesseract.so",
+        "load_alignment_bytes": [
+          16384,
+          16384,
+          16384
+        ],
+        "all_loads_at_least_16kb": true
+      }
+    ],
+    "elf_load_alignment_16kb": true,
+    "physical_16kb_device_execution": false,
+    "compatible_update_verified": false,
+    "distributed": false
+  },
+  "core_host_coverage": [
+    "ML Kit SDK value mapping, timestamp-free points, explicit language arbitration and null/numeric rank",
+    "Padded affine round trips/all-corner original-coordinate boxes",
+    "Single primary overlap, Unicode Urdu/Latin tokens, column/directional reading order",
+    "Mixed header/body search ranges and production highlighter word snap",
+    "Same-source-ID/new-SHA memory and disk cache separation/native-handle key",
+    "Accepted provenance reopen, exact word/geometry hash invalidation and retained failure/empty attempts",
+    "Actual model-file atomic installer, corrupt/oversized source, cancellation, bundled asset hashes, invalid optional availability"
+  ],
+  "bitmap_jni_lifecycle_runtime_verified": false,
+  "complete_native_ocr_pass_routing_verified": false,
+  "real_corpus_cer_wer_verified": false,
+  "physical_device_validation": false,
+  "original_compatible_signer_available": false,
+  "authenticated_two_device_sync": false,
+  "git_committed": false,
+  "github_pushed": false,
+  "private_keys_created_or_included": false,
+  "live_note_or_backend_operations": false,
+  "explicit_unimplemented": [
+    "Learned layout/handwriting segmentation, perspective/dewarp and inserted-image OCR",
+    "Synchronized SQLite OCR result-version/history migration and persisted per-character/quad schema",
+    "Calibrated model/confidence comparison and representative accuracy/performance benchmark"
+  ]
+}

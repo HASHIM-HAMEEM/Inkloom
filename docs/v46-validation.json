@@ -1,0 +1,77 @@
+{
+  "status": "PARTIAL: implemented and host-verified; physical/native, original signer and live sync gates unavailable",
+  "created_utc": "2026-10-24T15:07:54.188845+00:00",
+  "base_commit": "7c28a82f1ad50d97afceba0f7cf5bc4bc41f7499",
+  "branch": "local/v46-quality",
+  "version_code": 46,
+  "version_name": "0.19.0-quality1",
+  "package": "com.hashim.notepad.fullpreview",
+  "host_suite": {
+    "tests": 546,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 538
+  },
+  "coverage_groups_overlap": true,
+  "coverage_groups": {
+    "saving_recovery": {
+      "tests": 75,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "ocr": {
+      "tests": 58,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "selection": {
+      "tests": 58,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "phone": {
+      "tests": 76,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 3
+    }
+  },
+  "preview_assembly": "PASS: task-only unsigned inspection, not an installable update",
+  "instrumentation_compilation": "PASS: compiled, not run on a device",
+  "apk_inspection": {
+    "package": "com.hashim.notepad.fullpreview",
+    "version_code": 46,
+    "version_name": "0.19.0-quality1",
+    "abis": [
+      "arm64-v8a"
+    ],
+    "size_bytes": 36446921,
+    "sha256": "5a24186d8896b8983ecaef54d2cf0327b52f2a4f9babe8b1d194696838bb6f5f",
+    "zip_crc_ok": true,
+    "zip_alignment_16kb": true,
+    "signature": "UNSIGNED",
+    "compatible_update_verified": false,
+    "distributed": false
+  },
+  "synthetic_ocr_benchmark": {
+    "file": "validation/ocr-benchmark/benchmark-results.json",
+    "scope": "Actual local Tesseract outputs from synthetic software fixtures; not representative real books, Android JNI, or a v45-v46 app accuracy delta"
+  },
+  "ui_proof_limits": [
+    "Reconstructed phone-header fixture uses production indicator, not complete editor flow",
+    "Production handle painter/visibility tested; coordinate pointer fixture is not the complete reader endpoint flow",
+    "Actual full-app host shots are graphics/UI evidence, not hardware frame-rate, native IME or stylus proof"
+  ],
+  "physical_device_validation": false,
+  "authenticated_two_device_sync": false,
+  "compatible_preview_signer_available": false,
+  "local_sync_configuration_restored": false,
+  "git_committed": false,
+  "github_pushed": false,
+  "private_keys_created_or_included": false,
+  "live_note_or_backend_operations": false
+}

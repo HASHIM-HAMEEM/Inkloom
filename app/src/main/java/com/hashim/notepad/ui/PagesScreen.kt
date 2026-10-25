@@ -85,6 +85,8 @@ import com.hashim.notepad.ink.StrokeStore
 import com.hashim.notepad.pdf.PdfPageSource
 import com.hashim.notepad.pdf.PdfiumDispatcher
 import com.hashim.notepad.recognition.InkRecognizer
+import com.hashim.notepad.recognition.RecognitionCandidatePolicy
+import com.hashim.notepad.recognition.RecognitionLanguageResult
 import com.hashim.notepad.ui.icons.AppIcons
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -312,11 +314,37 @@ fun PagesScreen(
             showMore = false
             run("Recognising…") {
                 val lang = notebook?.language ?: "ar"
-                recognizer.ensureModel(lang)
+                val languages = RecognitionCandidatePolicy.languageOrder(
+                    lang,
+                    RecognitionCandidatePolicy.fallbackLanguagesFor(lang),
+                )
                 for (p in pages) {
                     val bytes = repo.loadStrokes(p.id) ?: continue
-                    val text = recognizer.recognize(StrokeStore.decode(bytes), lang, p.widthPt, p.heightPt)
-                    repo.saveRecognition(p.id, "ink", lang, text)
+                    val strokes = StrokeStore.decode(bytes)
+                    val batches = languages.mapNotNull { recognitionLanguage ->
+                        runCatching {
+                            if (!recognizer.ensureModel(recognitionLanguage)) return@runCatching null
+                            RecognitionLanguageResult(
+                                recognitionLanguage,
+                                recognizer.recognizeCandidates(
+                                    strokes,
+                                    recognitionLanguage,
+                                    p.widthPt,
+                                    p.heightPt,
+                                    preContext = "",
+                                ),
+                            )
+                        }.onFailure {
+                            // A missing preferred model must not prevent the explicit fallback model.
+                        }.getOrNull()
+                    }
+                    RecognitionCandidatePolicy.selectPrimary(
+                        batches,
+                        preferredLanguage = languages.first(),
+                        fallbackLanguages = languages.drop(1),
+                    )?.let { candidate ->
+                        repo.saveRecognition(p.id, "ink", candidate.language, candidate.text)
+                    }
                 }
                 Toast.makeText(context, "Handwriting indexed for search", Toast.LENGTH_SHORT).show()
             }

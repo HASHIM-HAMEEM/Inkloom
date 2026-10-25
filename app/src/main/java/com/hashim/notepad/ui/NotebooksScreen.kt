@@ -964,10 +964,14 @@ private fun LibraryHeader(
 ) {
     val t = NotePadTheme.tokens
     // The drawer owns medium-width navigation too; keep its menu and phone search affordance visible.
-    val phoneLayout = compact || onMenu != null || androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
+    val phoneWindow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
+    val phoneLayout = compact || onMenu != null || phoneWindow
     val gutter = if (phoneLayout) 4.dp else 12.dp
     val subtitle = if (importing) "Importing…" else "$count ${if (count == 1) "notebook" else "notebooks"}"
-    Column(Modifier.statusBarsPadding().padding(bottom = 4.dp)) {
+    // Scaffold already reserves the phone's status/cutout safe area. Do not add it a second
+    // time here. Retain the existing inset behavior and pixels for all wider windows.
+    val headerInsets = if (phoneWindow) Modifier else Modifier.statusBarsPadding()
+    Column(headerInsets.padding(bottom = 4.dp)) {
         if (phoneLayout && collapsed) {
             CompactTopBar(
                 title = "Library", subtitle = subtitle,

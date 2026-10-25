@@ -41,6 +41,10 @@ Use JDK 21 and an Android SDK matching the versions declared by the Gradle proje
 
 ## Validation and release status
 
+The v47 OCR audit continuation is documented in [OCR audit fixes](docs/OCR-AUDIT-FIXES-v47.md). Its source-matching full host suite completed **587 cases: 579 passed, 8 known native-PDF fixture skips, zero failures and zero errors**. Optimized unsigned preview assembly and instrumentation compilation passed; instrumentation was not executed on a device. See [v47 validation](docs/v47-validation.json) and the [detailed verification report](docs/VERIFICATION-v47.md). This is not a signed installable update or a claim of native OCR accuracy.
+
+Validation files are dated packaging snapshots. Their `git_committed: false` / `github_pushed: false` values describe the time of validation, not the later repository commit/push. Advanced inserted-image OCR, perspective/dewarp and durable synchronized OCR result history remain **reviewed proposals, not implemented features**; see the [remaining OCR review](docs/OCR-REMAINING-REVIEW.md).
+
 The v41 baseline completed **401 host tests: 393 passed and 8 skipped**, with no failures or errors. The skips are native-PDF host fixture limitations. APK package identity, signature continuity and 16 KB ZIP alignment were checked.
 
 Physical Nothing/Xiaomi phone/tablet testing, drag-shadow smoothness, stylus behavior and authenticated two-device end-to-end testing remain release gates. The earlier native Arabic OCR smoke issue is still unresolved. Owner-signed artifacts are **release candidates**, not a claim of production readiness or a Play Store publication.
@@ -52,6 +56,13 @@ Repository/project identity is **Inkloom**. Existing Android package identifiers
 - [v41 native drag, selection and signing notes](docs/NATIVE-DRAG-SELECTION-v41.md)
 - [v42 reader and image-editing notes](docs/READING-EDITING-v42.md)
 - [v43 subject deletion and Settings notes](docs/LIBRARY-SETTINGS-v43.md)
+- [v44 hold, selection and copy continuation](docs/HOLD-COPY-v44.md)
+- [v45 phone Library top-spacing correction](docs/MOBILE-TOP-v45.md)
+- [v46 saving, mobile, OCR and selection quality continuation](docs/QUALITY-v46.md)
+- [v47 audited OCR, handwriting ranking, mixed pages and offline Urdu corrections](docs/OCR-AUDIT-FIXES-v47.md)
+- [Remaining OCR features and staged implementation recommendation — review only](docs/OCR-REMAINING-REVIEW.md)
+- [Inserted-image OCR source review](docs/OCR-IMAGE-SOURCE-REVIEW.md)
+- [OCR result-history migration source review](docs/OCR-HISTORY-SOURCE-REVIEW.md)
 - [UI design system](docs/DESIGN-SYSTEM.md)
 - [Full-feature baseline](docs/FULL-APP-BASELINE.md)
 - [Audio storage optimization](docs/AUDIO-STORAGE-OPTIMIZATION.md)
