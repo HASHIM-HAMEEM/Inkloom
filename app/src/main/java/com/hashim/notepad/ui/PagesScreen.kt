@@ -45,6 +45,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -437,7 +439,7 @@ fun PagesScreen(
         icon = { Icon(AppIcons.Share, null, Modifier.size(22.dp)) },
         title = { Text("Export PDF") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Pages 1–${pages.size}", style = MaterialTheme.typography.labelLarge, color = t.ink2)
                 PageRangeFields(exportFrom, { exportFrom = it }, exportTo, { exportTo = it })
                 Spacer(Modifier.height(6.dp))

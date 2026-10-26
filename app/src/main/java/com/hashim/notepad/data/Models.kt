@@ -1,5 +1,7 @@
 package com.hashim.notepad.data
 
+import com.hashim.notepad.search.SearchFilter
+
 enum class PageKind(val db: String) {
     BLANK("blank"), LINED("lined"), GRID("grid"), DOTS("dots"), CORNELL("cornell"), MUSIC("music"), PDF("pdf");
 
@@ -144,13 +146,23 @@ data class Asset(
     val name: String?,
 )
 
+data class NotebookCover(val page: Page?, val hasPdf: Boolean)
+
 data class SearchHit(val pageId: String, val notebookId: String, val notebookTitle: String, val pageIndex: Int, val snippet: String, val source: String)
 
 /** The complete search scan may find more matches than the UI displays. */
 data class SearchResults(
     val hits: List<SearchHit>,
     val totalMatches: Int,
+    val filteredHits: Map<SearchFilter, List<SearchHit>> = emptyMap(),
+    val filterCounts: Map<SearchFilter, Int> = emptyMap(),
 ) {
+    fun hitsFor(filter: SearchFilter): List<SearchHit> =
+        filteredHits[filter] ?: hits.filter(filter::accepts)
+
+    fun countFor(filter: SearchFilter): Int =
+        filterCounts[filter] ?: if (filter == SearchFilter.All) totalMatches else hits.count(filter::accepts)
+
     val truncated: Boolean get() = totalMatches > MAX_DISPLAY_RESULTS
 
     companion object {

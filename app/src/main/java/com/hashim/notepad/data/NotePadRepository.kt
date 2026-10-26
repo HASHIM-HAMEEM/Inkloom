@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
+import com.hashim.notepad.search.SearchFilter
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.hashim.notepad.search.TextNormalizer
 import com.hashim.notepad.search.LibrarySearch
 import com.hashim.notepad.search.LibrarySearchDocument
@@ -139,6 +142,23 @@ class NotePadRepository(
         emit(loadPages(notebookId))
         changes.collect { emit(loadPages(notebookId)) }
     }.flowOn(Dispatchers.IO)
+
+    fun notebookCover(notebookId: String): Flow<NotebookCover> = changes.onStart { emit(Unit) }.map {
+        helper.readableDatabase.rawQuery(
+            """select id, notebook_id, sort_key, kind, asset_id, pdf_page_index, width_pt, height_pt,
+                      created_at, updated_at, bookmarked, rotation,
+                      exists(select 1 from pages pdf where pdf.notebook_id = p.notebook_id
+                             and pdf.deleted_at is null and pdf.kind = 'pdf')
+               from pages p where notebook_id = ? and deleted_at is null order by sort_key, id limit 1""",
+            arrayOf(notebookId),
+        ).use { c ->
+            if (!c.moveToFirst()) NotebookCover(null, false) else NotebookCover(
+                Page(c.getString(0), c.getString(1), c.getDouble(2), PageKind.from(c.getString(3)), c.getStringOrNull(4),
+                    if (c.isNull(5)) null else c.getInt(5), c.getFloat(6), c.getFloat(7), c.getLong(8), c.getLong(9), c.getInt(10) != 0, c.getInt(11)),
+                c.getInt(12) != 0,
+            )
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     private fun loadNotebooks(): List<Notebook> = helper.readableDatabase.rawQuery(
         """select n.id, n.title, n.cover_color, n.sort_order, n.created_at, n.updated_at, n.language,
@@ -1307,11 +1327,15 @@ class NotePadRepository(
         val q = TextNormalizer.normalize(query).text
         if (q.isEmpty()) return@withContext SearchResults(emptyList(), 0)
         val database = helper.readableDatabase
-        val displayed = ArrayList<SearchHit>(SearchResults.MAX_DISPLAY_RESULTS)
-        var totalMatches = 0
+        val buckets = SearchFilter.entries.associateWith { ArrayList<SearchHit>() }
+        val counts = SearchFilter.entries.associateWith { 0 }.toMutableMap()
         fun addMatch(hit: SearchHit) {
-            totalMatches++
-            if (displayed.size < SearchResults.MAX_DISPLAY_RESULTS) displayed += hit
+            for (filter in SearchFilter.entries) {
+                if (!filter.accepts(hit)) continue
+                counts[filter] = counts.getValue(filter) + 1
+                val bucket = buckets.getValue(filter)
+                if (bucket.size < SearchResults.MAX_DISPLAY_RESULTS) bucket += hit
+            }
         }
         fun snippet(text: String): String {
             val normalized = TextNormalizer.normalize(text)
@@ -1417,7 +1441,7 @@ class NotePadRepository(
             if (rows < SEARCH_PAGE_SIZE) break
             markCursor = last ?: break
         }
-        SearchResults(displayed, totalMatches)
+        SearchResults(buckets.getValue(SearchFilter.All), counts.getValue(SearchFilter.All), buckets, counts)
     }
 
     suspend fun renameNotebook(id: String, title: String) = withContext(Dispatchers.IO) {
@@ -2007,6 +2031,9 @@ class NotePadRepository(
         } finally { db.endTransaction() }
         notifyChanged()
     }
+
+    fun observeAsset(id: String): Flow<Asset?> = changes.onStart { emit(Unit) }
+        .map { asset(id) }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     suspend fun asset(id: String): Asset? = withContext(Dispatchers.IO) {
         helper.readableDatabase.rawQuery("select id, kind, local_path, byte_size, sha256, page_count, name from assets where id = ?", arrayOf(id)).use { c ->

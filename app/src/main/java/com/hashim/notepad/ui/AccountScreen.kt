@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -385,7 +386,7 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                             Text("${conflict.tableName} · ${conflict.rowId}\nCloud version ${conflict.remoteVersion} is retained alongside this device's encrypted candidate. Choose a version only if this account and passphrase are still active.")
                         },
                         confirmButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AppButton("Keep this device", onClick = {
                                     run {
                                         val message = sync.keepLocalConflict(conflict)

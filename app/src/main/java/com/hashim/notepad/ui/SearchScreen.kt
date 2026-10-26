@@ -83,16 +83,15 @@ fun SearchScreen(
     val phoneWindow = isPhoneWindow(widthDp)
     val wide = !phoneWindow
     var query by rememberSaveable { mutableStateOf("") }
-    var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var results by remember { mutableStateOf(SearchResults(emptyList(), 0)) }
+    val hits = results.hits
     var resultQuery by remember { mutableStateOf("") }
-    var truncated by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(SearchFilter.All) }
     LaunchedEffect(repo, query) {
         if (query.isBlank()) {
-            hits = emptyList()
+            results = SearchResults(emptyList(), 0)
             resultQuery = ""
-            truncated = false
             searching = false
             return@LaunchedEffect
         }
@@ -100,15 +99,15 @@ fun SearchScreen(
             searching = true
             delay(200)
             val result = repo.searchResults(query)
-            hits = result.hits
-            truncated = result.truncated
+            results = result
             resultQuery = query
             searching = false
         }
     }
-    val shown = remember(hits, filter) { hits.filter(filter::accepts) }
+    val shown = remember(results, filter) { results.hitsFor(filter) }
+    val truncated = results.countFor(filter) > shown.size
     val groups = remember(shown) { shown.groupBy { it.notebookId }.values.toList() }
-    val counts = remember(hits) { SearchFilter.entries.associateWith { f -> hits.count(f::accepts) } }
+    val counts = remember(results) { SearchFilter.entries.associateWith(results::countFor) }
 
     Column(Modifier.fillMaxSize().background(t.bg).imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(
@@ -123,7 +122,7 @@ fun SearchScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showBack) {
-                    AppIconButton(AppIcons.Back, "Back", onClick = onBack)
+                    BackButton(onClick = onBack)
                     Spacer(Modifier.width(4.dp))
                 }
                 AppSearchField(
@@ -138,7 +137,7 @@ fun SearchScreen(
             if (hits.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(start = if (showBack && phoneWindow) 52.dp else 0.dp)) {
-                    items(SearchFilter.entries.filter { it == SearchFilter.All || (counts[it] ?: 0) > 0 }) { f ->
+                    items(SearchFilter.entries.filter { it == SearchFilter.All || it == filter || (counts[it] ?: 0) > 0 }) { f ->
                         AppChip(f.label, selected = filter == f, onClick = { filter = f }, count = counts[f])
                     }
                 }

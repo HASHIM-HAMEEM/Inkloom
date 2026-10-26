@@ -1220,6 +1220,11 @@ fun EditorScreen(
         val density = androidx.compose.ui.platform.LocalDensity.current
         val verticalToolbar = toolbarEdge == EditorToolbarEdge.START || toolbarEdge == EditorToolbarEdge.END
         val compactToolbar = maxWidth < 600.dp
+        val headerHeight = with(density) {
+            val titleHeight = MaterialTheme.typography.titleMedium.lineHeight.toDp()
+            val detailHeight = if (compactToolbar) 44.dp else MaterialTheme.typography.labelSmall.lineHeight.toDp()
+            maxOf(if (compactToolbar) 72.dp else EDITOR_HEADER_HEIGHT, titleHeight + detailHeight + 8.dp)
+        }
         val writingToolsVisible = EditorLayoutPolicy.drawingDockVisible(toolbarCollapsed, imageObjectEditMode)
         val narrowToolbar = maxWidth < 1024.dp
         val twoRowToolbar = !verticalToolbar && maxWidth < 720.dp
@@ -1250,15 +1255,15 @@ fun EditorScreen(
         // placed both at safeTopPx, so the full-width title bar painted over every tool cell.
         // Reserve the title height only for a top-docked toolbar; other edges stay reachable.
         val topToolbarClearance = when {
-            !verticalToolbar && toolbarEdge == EditorToolbarEdge.TOP -> EDITOR_HEADER_HEIGHT + EDITOR_CHROME_GAP
-            compactToolbar && !verticalToolbar -> 88.dp
+            !verticalToolbar && toolbarEdge == EditorToolbarEdge.TOP -> headerHeight + EDITOR_CHROME_GAP
+            compactToolbar && !verticalToolbar -> headerHeight + EDITOR_CHROME_GAP
             else -> sideToolbarClearance
         }
         val dockSafeTopPx = safeTopPx + with(density) { topToolbarClearance.roundToPx() }
         val chromeInsetPx = if (writingToolsVisible && toolbarEdge == EditorToolbarEdge.TOP && toolbarSize.height > 0) {
             dockSafeTopPx + toolbarSize.height + toolbarGapPx
         } else {
-            safeTopPx + with(density) { 48.dp.roundToPx() }
+            safeTopPx + with(density) { headerHeight.roundToPx() }
         }
         LaunchedEffect(surface, chromeInsetPx) { surface?.setTopInset(chromeInsetPx.toFloat()) }
         // Bottom overlays (page indicator, audio bar) must clear a bottom-docked tool pill.
@@ -1282,7 +1287,7 @@ fun EditorScreen(
                 systemTopPx = safeTopPx,
                 systemBottomPx = navigationBarPx,
                 gapPx = toolbarGapPx,
-                headerHeightPx = with(density) { EDITOR_HEADER_HEIGHT.roundToPx() },
+                headerHeightPx = with(density) { headerHeight.roundToPx() },
                 dock = dock,
                 startPageIndicatorClearancePx = pageIndicatorClearancePx,
             )
@@ -1303,7 +1308,7 @@ fun EditorScreen(
             systemTopPx = safeTopPx,
             systemBottomPx = navigationBarPx,
             gapPx = toolbarGapPx,
-            headerHeightPx = with(density) { EDITOR_HEADER_HEIGHT.roundToPx() },
+            headerHeightPx = with(density) { headerHeight.roundToPx() },
             dock = restoreDock,
         )
 
@@ -1878,7 +1883,7 @@ fun EditorScreen(
                 .width((maxWidth - 24.dp).coerceAtLeast(0.dp))
                 // Phone status lives inside this same title surface; the taller surface gives a
                 // failed-save retry the existing 44dp+ title-column target without adding a row.
-                .height(if (compactToolbar) 72.dp else 56.dp)
+                .height(headerHeight)
                 .graphicsLayer {
                     alpha = toolbarAlpha
                     translationX = toolbarShiftXPx
@@ -2325,7 +2330,7 @@ fun EditorScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         AppTextField(value = draft.text, onValueChange = { value ->
                                 textConversion = textConversion?.takeIf { it.token == draft.token }?.copy(text = value)
-                            }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, textStyle = MaterialTheme.typography.bodyLarge)
+                            }, modifier = Modifier.fillMaxWidth(), singleLine = false, minLines = 2, maxLines = 4, textStyle = MaterialTheme.typography.bodyLarge)
                         if (draft.alternatives.isNotEmpty()) {
                             Text("Alternatives", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(

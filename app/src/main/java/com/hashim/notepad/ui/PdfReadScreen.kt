@@ -1571,6 +1571,7 @@ fun PdfReadScreen(
                         value = noteDraft,
                         onValueChange = { noteDraft = it },
                         modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
                         minLines = 3,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             textDirection = androidx.compose.ui.text.style.TextDirection.Content,

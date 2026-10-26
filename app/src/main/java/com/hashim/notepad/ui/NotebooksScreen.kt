@@ -1351,7 +1351,8 @@ private fun NotebookCard(
     onOpen: () -> Unit,
     onMore: () -> Unit,
 ) {
-    val pages by repo.pages(notebook.id).collectAsState(initial = emptyList())
+    val coverData by remember(repo, notebook.id) { repo.notebookCover(notebook.id) }
+        .collectAsState(initial = com.hashim.notepad.data.NotebookCover(null, false))
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -1361,7 +1362,7 @@ private fun NotebookCard(
     )
     val cover = remember(notebook.id, notebook.coverColor) { bookCoverColor(notebook) }
     val tagNames = remember(tags, notebook.tagIds) { tags.filter { it.id in notebook.tagIds }.take(2).map { it.name } }
-    val coverAspect = pages.firstOrNull()?.let { (it.displayWidthPt / it.displayHeightPt).coerceIn(0.58f, 1.3f) } ?: 0.72f
+    val coverAspect = coverData.page?.let { (it.displayWidthPt / it.displayHeightPt).coerceIn(0.58f, 1.3f) } ?: 0.72f
     val radius = RoundedCornerShape(Spec.coverRadius)
     val t = NotePadTheme.tokens
     val sharedModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
@@ -1384,14 +1385,14 @@ private fun NotebookCard(
         ) {
             when {
                 notebook.documentKind == "file" -> FileCover(notebook, Modifier.fillMaxSize())
-                pages.any { it.kind == PageKind.PDF } -> Box(Modifier.fillMaxSize().background(t.page)) {
-                    PagePreview(repo, pages.firstOrNull(), t.page, Modifier.fillMaxSize(), renderEnabled = renderThumbnail)
+                coverData.hasPdf -> Box(Modifier.fillMaxSize().background(t.page)) {
+                    PagePreview(repo, coverData.page, t.page, Modifier.fillMaxSize(), renderEnabled = renderThumbnail)
                     Surface(Modifier.align(Alignment.TopStart).padding(8.dp), color = t.ink.copy(alpha = 0.85f), shape = RoundedCornerShape(6.dp)) {
                         Text("PDF", Modifier.padding(horizontal = 6.dp, vertical = 3.dp), color = t.bg, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp))
                     }
                 }
-                pages.isNotEmpty() -> Box(Modifier.fillMaxSize().background(paperOf(notebook))) {
-                    PagePreview(repo, pages.firstOrNull(), paperOf(notebook), Modifier.fillMaxSize(), renderEnabled = renderThumbnail)
+                coverData.page != null -> Box(Modifier.fillMaxSize().background(paperOf(notebook))) {
+                    PagePreview(repo, coverData.page, paperOf(notebook), Modifier.fillMaxSize(), renderEnabled = renderThumbnail)
                 }
                 else -> BookCover(notebook.title, cover, false, Modifier.fillMaxSize(), tagNames)
             }

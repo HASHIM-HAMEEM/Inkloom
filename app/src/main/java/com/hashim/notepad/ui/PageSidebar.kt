@@ -217,6 +217,11 @@ internal suspend fun searchPageSidebar(
     return results
 }
 
+internal fun outlinePageTarget(pages: List<Page>, assetId: String?, pageIndex: Int): Page? =
+    if (assetId == null) null else pages.firstOrNull {
+        it.kind == PageKind.PDF && it.assetId == assetId && it.pdfPageIndex == pageIndex
+    }
+
 @Composable
 internal fun PageSidebar(
     repo: NotePadRepository,
@@ -256,6 +261,10 @@ internal fun PageSidebar(
     LaunchedEffect(initialQuery) { if (initialQuery.isNotBlank()) query = initialQuery }
     val assetId = pages.firstOrNull { it.kind == PageKind.PDF }?.assetId
     val currentPage = pages.firstOrNull { it.id == currentPageId }
+    val outlineAssetId = currentPage?.takeIf { it.kind == PageKind.PDF }?.assetId
+    val outlineAsset by remember(repo, outlineAssetId) {
+        outlineAssetId?.let(repo::observeAsset) ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(initial = null)
     val notebookId = pages.firstOrNull()?.notebookId
     val audioRecordings by (notebookId?.let(repo::audioRecordings)
         ?: remember { kotlinx.coroutines.flow.flowOf(emptyList()) }).collectAsState(initial = emptyList())
@@ -265,17 +274,16 @@ internal fun PageSidebar(
     val contextPaths = currentOutlinePath?.indices?.map { currentOutlinePath.take(it + 1) }?.toSet().orEmpty()
     val outlineRows = flattenOutline(outline, expandedPaths)
 
-    LaunchedEffect(assetId) {
-        outlineLoading = assetId != null
+    LaunchedEffect(outlineAssetId, outlineAsset) {
+        expandedPaths = emptySet()
+        outlineLoading = outlineAssetId != null
         outline = emptyList()
-        if (assetId != null) {
-            val asset = repo.asset(assetId)
-            if (asset != null) {
-                outline = withContext(PdfiumDispatcher.dispatcher) {
-                    runCatching {
-                        PdfSourceCache.withSource(context, File(asset.localPath), PdfPasswordVault(context).read(asset.id)) { it.tableOfContents() }
-                    }.getOrDefault(emptyList())
-                }
+        val asset = outlineAsset?.takeIf { it.id == outlineAssetId }
+        if (asset != null) {
+            outline = withContext(PdfiumDispatcher.dispatcher) {
+                runCatching {
+                    PdfSourceCache.withSource(context, File(asset.localPath), PdfPasswordVault(context).read(asset.id)) { it.tableOfContents() }
+                }.getOrDefault(emptyList())
             }
         }
         outlineLoading = false
@@ -401,8 +409,7 @@ internal fun PageSidebar(
                                     }
                                 },
                                 onClick = {
-                                    val target = pages.firstOrNull { it.pdfPageIndex == row.item.pageIndex }
-                                        ?: pages.getOrNull(row.item.pageIndex)
+                                    val target = outlinePageTarget(pages, outlineAssetId, row.item.pageIndex)
                                     target?.let { onPageSelected(it.id) }
                                 },
                             )

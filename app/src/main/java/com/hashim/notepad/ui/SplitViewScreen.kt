@@ -38,6 +38,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.zIndex
 import androidx.compose.material3.Text
 import androidx.compose.foundation.rememberScrollState
@@ -164,7 +168,17 @@ fun SplitViewScreen(
         Modifier.fillMaxSize().background(NotePadTheme.tokens.bg)
             .onSizeChanged { containerSize = it },
     ) {
-        val compact = maxWidth < 840.dp
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val textMeasurer = rememberTextMeasurer()
+        val dividerLabelWidth = listOf("Restore", "Swap", "Close").maxOf { label ->
+            textMeasurer.measure(label, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)).size.width
+        }
+        val dividerWidth = maxOf(72.dp, with(density) { dividerLabelWidth.toDp() } + 52.dp)
+        // Each editor must keep all existing 48dp header actions reachable.
+        val availablePaneWidth = (maxWidth - dividerWidth).value
+        val compact = maxWidth < 840.dp || availablePaneWidth < 720f
+        val minRatio = if (compact) 0.5f else 360f / availablePaneWidth
+        val paneRatio = ratio.coerceIn(minRatio, 1f - minRatio)
         if (compact) {
             val selectedNotebook = if (compactPane) rightNotebook else leftNotebook
             val selectedPage = if (compactPane) rightPageId else leftPageId
@@ -212,12 +226,14 @@ fun SplitViewScreen(
                         !initialSearchQuery.isNullOrBlank() && leftNotebook.id == openedNotebookId
                     },
                     onInitialSearchApplied = onInitialSearchApplied,
-                    modifier = Modifier.weight(ratio),
+                    modifier = Modifier.weight(paneRatio),
                     onPageChange = { pagePositions = pagePositions + (leftNotebook.id to it) },
                     onClose = { onClose(leftNotebook.id, leftPageId.orEmpty()) },
                 )
                 SplitDivider(
-                    ratio = ratio,
+                    ratio = paneRatio,
+                    dividerWidth = dividerWidth,
+                    minRatio = minRatio,
                     widthPx = containerSize.width,
                     swapped = swapped,
                     onRatioChange = { ratio = it },
@@ -241,7 +257,7 @@ fun SplitViewScreen(
                         !initialSearchQuery.isNullOrBlank() && rightNotebook.id == openedNotebookId
                     },
                     onInitialSearchApplied = onInitialSearchApplied,
-                    modifier = Modifier.weight(1f - ratio),
+                    modifier = Modifier.weight(1f - paneRatio),
                     onPageChange = { pagePositions = pagePositions + (rightNotebook.id to it) },
                     onClose = { onClose(rightNotebook.id, rightPageId.orEmpty()) },
                 )
@@ -267,6 +283,8 @@ private fun SplitRecoveryState(message: String, onClose: () -> Unit) {
 @Composable
 private fun SplitDivider(
     ratio: Float,
+    dividerWidth: Dp,
+    minRatio: Float,
     widthPx: Int,
     swapped: Boolean,
     onRatioChange: (Float) -> Unit,
@@ -276,17 +294,17 @@ private fun SplitDivider(
 ) {
     val scope = rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val dividerWidthPx = with(density) { 72.dp.toPx() }
+    val dividerWidthPx = with(density) { dividerWidth.toPx() }
     val draggableState = androidx.compose.foundation.gestures.rememberDraggableState { delta ->
-        onRatioChange((ratio + delta / (widthPx - dividerWidthPx).coerceAtLeast(1f)).coerceIn(0.25f, 0.75f))
+        onRatioChange((ratio + delta / (widthPx - dividerWidthPx).coerceAtLeast(1f)).coerceIn(minRatio, 1f - minRatio))
     }
     Column(
-        Modifier.width(72.dp).fillMaxHeight().zIndex(1f)
+        Modifier.width(dividerWidth).fillMaxHeight().zIndex(1f)
             .draggable(
                 state = draggableState,
                 orientation = Orientation.Horizontal,
                 onDragStopped = {
-                    val target = snapSplitDividerRatio(ratio)
+                    val target = snapSplitDividerRatio(ratio).coerceIn(minRatio, 1f - minRatio)
                     onDragFinished(target)
                     scope.launch {
                         val animation = Animatable(ratio)
