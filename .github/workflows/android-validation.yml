@@ -37,7 +37,8 @@ jobs:
           # Google's removed legacy `tools` package is still a v3 default.
           packages: 'platform-tools'
       - name: Install pinned compile platform
-        run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
+        # API 37 is published with an explicit minor version in its SDK package ID.
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
       - name: Host regression suite and Android test compilation
         run: ./gradlew --console=plain --max-workers=2 :app:testNativeQaUnitTest :app:compileNativeQaAndroidTestKotlin
       - name: Optimized unsigned preview inspection
