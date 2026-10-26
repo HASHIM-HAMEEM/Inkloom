@@ -1,0 +1,195 @@
+{
+  "date_utc": "2026-10-26T13:48:16.589979+00:00",
+  "version_code": 50,
+  "database_version": 22,
+  "base_commit": "34c80f8d208140eb16470a8f4479fcf60e03a0e2",
+  "source_sha256": "8aa3d3d439b903f0a19d7f45ac16dd2d647bf3f35ad16eb0bc80c3fac22b46e6",
+  "host": {
+    "tests": 796,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 788
+  },
+  "focused": {
+    "tests": 134,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 134
+  },
+  "original_failure_probes": {
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 3
+  },
+  "native": {
+    "qa_app_sha256": "003b8679868b5fc13c2efc1841a488b8b01e9eb2850b2eb7f31cca428081fe05",
+    "qa_test_sha256": "353fb4e6351583da61f919c03c971c0ebfd43ae895ec99e4e7f28b65c19593ee",
+    "source_commit": "34c80f8d208140eb16470a8f4479fcf60e03a0e2",
+    "source_sha256": "8aa3d3d439b903f0a19d7f45ac16dd2d647bf3f35ad16eb0bc80c3fac22b46e6",
+    "device": "Android 10 API29 x86_64 emulator-5560",
+    "package": "com.hashim.notepad.nativeqa",
+    "width_dp": 360,
+    "seconds": 309.64,
+    "overall_pass": true,
+    "process_exit": 0,
+    "timed_out": false,
+    "tests": 11,
+    "results": [
+      {
+        "class": "com.hashim.notepad.ink.InkSurfaceAccessibilityInstrumentedTest",
+        "passed": true,
+        "cases": [
+          {
+            "class": "com.hashim.notepad.ink.InkSurfaceAccessibilityInstrumentedTest",
+            "test": "fingerDragDoesNotDispatchViewClick",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.ink.InkSurfaceAccessibilityInstrumentedTest",
+            "test": "audioLinkedTapSeeksExactlyOnceAndClicksWithoutCreatingInk",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.ink.InkSurfaceAccessibilityInstrumentedTest",
+            "test": "confirmedFingerTapDispatchesExactlyOneViewClick",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.ink.InkSurfaceAccessibilityInstrumentedTest",
+            "test": "imageObjectEditingConsumesTapAndDragWithoutViewClick",
+            "code": 0,
+            "passed": true
+          }
+        ],
+        "count": 4
+      },
+      {
+        "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+        "passed": true,
+        "cases": [
+          {
+            "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+            "test": "historicalSchemaUpgradePassesIntegrityAndForeignKeyChecks",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.data.StorageRecoveryInstrumentedTest",
+            "test": "walCheckpointRestoreRetainsRowsAndPassesIntegrityChecks",
+            "code": 0,
+            "passed": true
+          }
+        ],
+        "count": 2
+      },
+      {
+        "class": "com.hashim.notepad.pdf.Q12PdfOcrEngineInstrumentedTest",
+        "passed": true,
+        "cases": [
+          {
+            "class": "com.hashim.notepad.pdf.Q12PdfOcrEngineInstrumentedTest",
+            "test": "sparseArabicPageRoutesThroughProductionRetryAndPreservesSourceCoordinates",
+            "code": 0,
+            "passed": true
+          }
+        ],
+        "count": 1
+      },
+      {
+        "class": "com.hashim.notepad.ui.ReviewQ11MultiAssetSearchInstrumentedTest",
+        "passed": true,
+        "cases": [
+          {
+            "class": "com.hashim.notepad.ui.ReviewQ11MultiAssetSearchInstrumentedTest",
+            "test": "nativeSearchRoutesAppendedPdfAndManualOcrWithoutUsingFirstSource",
+            "code": 0,
+            "passed": true
+          }
+        ],
+        "count": 1
+      },
+      {
+        "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+        "passed": true,
+        "cases": [
+          {
+            "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+            "test": "productionExportMatchesNativeRendererForEveryTemplateColorAndBrushFamily",
+            "code": 0,
+            "passed": true
+          },
+          {
+            "class": "com.hashim.notepad.export.ReviewQ19NativePdfFidelityInstrumentedTest",
+            "test": "selectedUndecodableInkFailsWithoutPublishingOutput",
+            "code": 0,
+            "passed": true
+          }
+        ],
+        "count": 2
+      },
+      {
+        "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+        "passed": true,
+        "cases": [
+          {
+            "class": "com.hashim.notepad.ui.ProtectedViewImportInstrumentedTest",
+            "test": "protectedViewSurvivesRecreationAndWrongPasswordWithoutDuplicateImport",
+            "code": 0,
+            "passed": true
+          }
+        ],
+        "count": 1
+      }
+    ]
+  },
+  "lint_severities": {
+    "Warning": 224
+  },
+  "unsigned_inspection": {
+    "file": "app-preview-unsigned.apk",
+    "bytes": 44070757,
+    "sha256": "b2d85a9ae474bc4b293060f48918b9cec5b61ae993a3cc01ba87a0bef213aece",
+    "mode": "unsigned-inspection",
+    "zip_integrity": true,
+    "abis": [
+      "arm64-v8a"
+    ],
+    "model_sha256": {
+      "assets/tessdata/ara.traineddata": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729",
+      "assets/tessdata/eng.traineddata": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+      "assets/tessdata/urd.traineddata": "65af3f6e50a3c3df15d7b405aab5d467e53433207745c8f5be5b8ff1a58a67c8"
+    },
+    "package": "com.hashim.notepad.fullpreview",
+    "version_code": 50,
+    "version_name": "0.19.0-syncsafe",
+    "zip_alignment_16kb": true,
+    "signature_verified": false,
+    "signer_certificate_sha256": null,
+    "installable_release": false,
+    "source_snapshot": "8aa3d3d439b903f0a19d7f45ac16dd2d647bf3f35ad16eb0bc80c3fac22b46e6"
+  },
+  "original_signing_workflow": {
+    "state": "BLOCKED_AWAITING_LOCATION",
+    "visible_workflow": ".github/workflows/android-validation.yml (explicitly validation only)",
+    "secret_metadata_access": "HTTP 403",
+    "replacement_key_created": false
+  },
+  "release_state": "NOT_RELEASED",
+  "signed_apk_delivered": false,
+  "cloud_configuration": "Existing Supabase URL/public client key unavailable in local build; private workflow must provide original configuration, never service-role key",
+  "github_pushed": false,
+  "live_backend_accessed": false,
+  "limits": [
+    "No physical phone/stylus/microphone acceptance claimed",
+    "No live two-device/authenticated server convergence claimed from fake transports",
+    "No store publication, production migration deployment, or installed real-app data changes",
+    "Eight existing native-PDF host skips remain; native batch is distinct targeted coverage"
+  ]
+}

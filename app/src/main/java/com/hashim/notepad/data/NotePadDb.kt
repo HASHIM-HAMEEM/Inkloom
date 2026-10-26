@@ -18,7 +18,7 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
 
     override fun onCreate(db: SQLiteDatabase) {
         SCHEMA.split(Regex(";\\s*\\n(?=\\s*create)")).map { it.trim().removeSuffix(";") }.filter { it.isNotEmpty() }.forEach { db.execSQL(it) }
-        db.execSQL(OUTBOX); db.execSQL(SYNC_META); db.execSQL(RECOGNITION_REVISIONS)
+        db.execSQL(OUTBOX); db.execSQL(SYNC_META); db.execSQL(RECOGNITION_REVISIONS); db.execSQL(STROKE_DELETE_TOMBSTONES)
         installInkHistory(db)
         installReadIndexes(db)
     }
@@ -110,6 +110,7 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
         }
         if (oldVersion < 19) db.execSQL(RECOGNITION_REVISIONS)
         if (oldVersion < 21) installReadIndexes(db)
+        if (oldVersion < 22) db.execSQL(STROKE_DELETE_TOMBSTONES)
         if (oldVersion < 20) {
             // Existing OCR rows have no trustworthy source provenance. Keep them for repair/export
             // history, but leave the new identity nullable so consumers can exclude them explicitly.
@@ -153,12 +154,24 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
                 false
             }
 
-        const val VERSION = 21
+        const val VERSION = 22
 
         /** Rows changed locally and not yet pushed. row_id is the page id for stroke_batches and recognition. */
         const val OUTBOX = "create table if not exists outbox (table_name text not null, row_id text not null, primary key (table_name, row_id))"
         const val SYNC_META = "create table if not exists sync_meta (key text primary key, value text not null)"
         const val RECOGNITION_REVISIONS = "create table if not exists recognition_revisions (page_id text primary key references pages(id) on delete cascade, revision integer not null)"
+        /** Identity-bearing stroke deletes retained until the versioned RPC acknowledges each row. */
+        const val STROKE_DELETE_TOMBSTONES = """create table if not exists stroke_delete_tombstones (
+              id text primary key,
+              page_id text not null,
+              layer integer not null,
+              revision integer not null,
+              stroke_count integer not null,
+              data blob not null,
+              deleted_at integer not null,
+              updated_at integer not null,
+              quarantined integer not null default 0
+            )"""
         /** Local recovery journal. Data is device-local plaintext like stroke_batches; remote copies are encrypted. */
         const val INK_HISTORY = """create table if not exists ink_history (
               id text primary key,

@@ -65,6 +65,15 @@ internal class VersionedSyncTestServer(
         if (payload.optString("user_id") != ownerId) {
             return HttpResponse(403, "owner mismatch".toByteArray())
         }
+        if (table == "stroke_batches") {
+            val parent = synchronized(lock) { rows[RowKey("pages", payload.optString("page_id"))] }
+            if (parent == null || parent.optString("user_id") != ownerId) {
+                val rejected = JSONObject()
+                    .put("applied", false).put("inserted", false).put("conflict", true)
+                    .put("current_row", JSONObject().put("id", payload.optString("id")).put("user_id", ownerId).put("sync_version", 0))
+                return jsonResponse(JSONArray().put(rejected).toString())
+            }
+        }
         val expected = request.opt("p_expected_version")
             .takeUnless { it == null || it == JSONObject.NULL }
             ?.let { (it as Number).toLong() }

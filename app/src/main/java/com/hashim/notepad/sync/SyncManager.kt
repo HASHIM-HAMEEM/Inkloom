@@ -50,12 +50,17 @@ data class SyncConflictSummary(
 )
 
 /** Process-wide owner of auth, encryption key and scheduling; the UI observes [status]. */
-class SyncManager private constructor(private val context: Context) {
-    private val secrets: ProtectedSecretStore = AndroidKeystoreSecretStore(context)
-    val auth = AuthManager(context, secrets)
-    val repo = NotePadRepository.get(context)
-    private val prefs = context.getSharedPreferences("notepad.sync", Context.MODE_PRIVATE)
-    private val engine = SyncEngine(context, repo, auth) { key() }
+class SyncManager internal constructor(
+    context: Context,
+    secretStore: ProtectedSecretStore? = null,
+) {
+    // The singleton is process-wide; keep only the application context, never an Activity.
+    private val context: Context = context.applicationContext
+    private val secrets: ProtectedSecretStore = secretStore ?: AndroidKeystoreSecretStore(this.context)
+    val auth = AuthManager(this.context, secrets)
+    val repo = NotePadRepository.get(this.context)
+    private val prefs = this.context.getSharedPreferences("notepad.sync", Context.MODE_PRIVATE)
+    private val engine = SyncEngine(this.context, repo, auth) { key() }
     private val mutex = Mutex()
     private val _status = MutableStateFlow(SyncStatus(SyncState.DISABLED))
     val status: StateFlow<SyncStatus> = _status
@@ -100,17 +105,39 @@ class SyncManager private constructor(private val context: Context) {
 
     init {
         repo.onLocalChange = { if (auth.session.value != null && key() != null) requestSync(delayMs = 4_000) }
+        // Auth storage and SQLite cannot share one transaction. An old sync UID is an unfinished
+        // transition marker: reconcile it before exposing a key or scheduling any sync on restart.
+        val ownerReady = runCatching {
+            val uid = auth.session.value?.userId
+            if (uid != null && uid != prefs.getString("uid", null)) onSignedIn(prefs.getString("uid", null))
+        }.isSuccess
+        if (ownerReady) runCatching { migrateLegacyKeyIfPresent() }
         refreshStatus()
-        if (auth.session.value != null) schedulePeriodic()
+        if (ownerReady && auth.session.value != null) schedulePeriodic()
     }
 
     fun key(): ByteArray? {
-        secrets.read(ProtectedSecretNames.CONTENT_KEY)?.let { return it }
-        val legacy = prefs.getString("key", null) ?: return null
-        val decoded = Base64.decode(legacy, Base64.NO_WRAP)
-        secrets.write(ProtectedSecretNames.CONTENT_KEY, decoded)
-        check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
-        return decoded
+        // Reads are intentionally side-effect-free. In particular, this method is called from
+        // fenced sync-read sections; it must never attempt a read-to-write lock upgrade.
+        val uid = auth.session.value?.userId
+        if (uid != null && uid != prefs.getString("uid", null)) return null
+        return secrets.read(ProtectedSecretNames.CONTENT_KEY)
+    }
+
+    /** Migrates the old preference key without exposing it to a sync pass after a failed write. */
+    internal fun migrateLegacyKeyIfPresent(): ByteArray? {
+        if (!prefs.contains("key")) return key()
+        return auth.withSyncWriteOwnership {
+            val legacy = prefs.getString("key", null) ?: return@withSyncWriteOwnership key()
+            val decoded = Base64.decode(legacy, Base64.NO_WRAP)
+            secrets.read(ProtectedSecretNames.CONTENT_KEY)?.also {
+                check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
+            } ?: run {
+                secrets.write(ProtectedSecretNames.CONTENT_KEY, decoded)
+                check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
+                decoded
+            }
+        }
     }
     private val installId: String get() = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("device_id", it).apply() }
 
@@ -125,10 +152,15 @@ class SyncManager private constructor(private val context: Context) {
         val base = when {
             !SupabaseHttp.configured -> SyncState.DISABLED
             auth.session.value == null -> SyncState.SIGNED_OUT
+            auth.session.value?.userId != prefs.getString("uid", null) -> SyncState.ERROR
             key() == null -> SyncState.NEEDS_KEY
             else -> SyncState.IDLE
         }
-        val shown = message ?: if (base == SyncState.IDLE && !CrashLoopGuard.autoSyncAllowed) PAUSED_MESSAGE else null
+        val shown = message ?: when {
+            base == SyncState.ERROR -> "Account ownership could not be restored safely. Try signing in again; local recovery data is preserved."
+            base == SyncState.IDLE && !CrashLoopGuard.autoSyncAllowed -> PAUSED_MESSAGE
+            else -> null
+        }
         _status.value = SyncStatus(base, shown, prefs.getLong("last_sync", 0), runCatching { engine.pendingCount() }.getOrDefault(0))
     }
 
@@ -193,21 +225,32 @@ class SyncManager private constructor(private val context: Context) {
         }
     }
 
-    private fun onSignedIn(previousUid: String?) {
+    internal fun onSignedIn(previousUid: String?) {
         val uid = auth.session.value?.userId
-        if (uid != previousUid) {
-            // Different account: the old key and watermarks must not leak across accounts.
-            secrets.delete(ProtectedSecretNames.CONTENT_KEY)
-            check(prefs.edit().remove("key").putString("uid", uid).commit())
-            engine.resetWatermarks(uid)
-            repo.helper.writableDatabase.execSQL("delete from outbox")
-            for (t in SyncEngine.TABLES) repo.helper.writableDatabase.execSQL(
-                when (t) {
-                    "stroke_batches", "recognition" -> "insert or ignore into outbox(table_name, row_id) select distinct '$t', page_id from $t"
-                    "ink_timestamps" -> "insert or ignore into outbox(table_name, row_id) select '$t', recording_id || ':' || page_id || ':' || item_kind || ':' || item_key from $t"
-                    else -> "insert or ignore into outbox(table_name, row_id) select '$t', id from $t"
-                }
-            )
+        if (uid != previousUid || uid != prefs.getString("uid", null)) {
+            auth.withSyncWriteOwnership {
+                check(auth.session.value?.userId == uid) { "Account changed during ownership reconciliation" }
+                val db = repo.helper.writableDatabase
+                db.beginTransaction()
+                try {
+                    // Preserve bytes, but make them ineligible before changing the durable owner.
+                    db.execSQL("update stroke_delete_tombstones set quarantined = 1")
+                    engine.resetWatermarks(uid)
+                    db.execSQL("delete from outbox")
+                    for (t in SyncEngine.TABLES) db.execSQL(
+                        when (t) {
+                            "stroke_batches", "recognition" -> "insert or ignore into outbox(table_name, row_id) select distinct '$t', page_id from $t"
+                            "ink_timestamps" -> "insert or ignore into outbox(table_name, row_id) select '$t', recording_id || ':' || page_id || ':' || item_kind || ':' || item_key from $t"
+                            else -> "insert or ignore into outbox(table_name, row_id) select '$t', id from $t"
+                        }
+                    )
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                // Mark completion last. A failure/crash before this commit leaves the old UID,
+                // so startup repeats the idempotent quarantine and refuses the previous key.
+                secrets.delete(ProtectedSecretNames.CONTENT_KEY)
+                check(prefs.edit().remove("key").putString("uid", uid).commit())
+            }
         }
         _audioCleanupEnabled.value = prefs.getBoolean(audioCleanupPreferenceKey(), false)
         _conflicts.value = emptyList()
@@ -219,8 +262,10 @@ class SyncManager private constructor(private val context: Context) {
     suspend fun signOut() = withContext(Dispatchers.IO) {
         mutex.withLock {
             auth.signOut()
-            secrets.delete(ProtectedSecretNames.CONTENT_KEY)
-            check(prefs.edit().remove("key").commit())
+            auth.withSyncWriteOwnership {
+                secrets.delete(ProtectedSecretNames.CONTENT_KEY)
+                check(prefs.edit().remove("key").commit())
+            }
             WorkManager.getInstance(context).cancelUniqueWork(ONCE)
             WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
             refreshStatus()
@@ -233,6 +278,7 @@ class SyncManager private constructor(private val context: Context) {
      */
     suspend fun setPassphrase(passphrase: String): Unit = withContext(Dispatchers.IO) {
         val session = auth.session.value ?: throw IllegalStateException("Sign in first")
+        check(session.userId == prefs.getString("uid", null)) { "Finish account ownership recovery before unlocking sync" }
         require(passphrase.length >= 8) { "Passphrase must be at least 8 characters" }
         val token = auth.token()
         val existing = JSONArray(SupabaseHttp.json("GET", "/rest/v1/device_keys?user_id=eq.${session.userId}&kdf_salt=not.is.null&select=kdf_salt,key_check&limit=1", token).orThrow().text)
@@ -251,8 +297,10 @@ class SyncManager private constructor(private val context: Context) {
             .put("public_key", SyncEngine.hex(ByteArray(0))).put("kdf_salt", SyncEngine.hex(salt)).put("key_check", SyncEngine.hex(Crypto.keyCheck(k)))
             .put("last_seen_at", SyncEngine.iso(System.currentTimeMillis()))
         SupabaseHttp.json("POST", "/rest/v1/device_keys?on_conflict=device_id", token, JSONArray().put(row).toString(), mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")).orThrow()
-        secrets.write(ProtectedSecretNames.CONTENT_KEY, k)
-        check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
+        auth.withSyncWriteOwnership {
+            secrets.write(ProtectedSecretNames.CONTENT_KEY, k)
+            check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
+        }
         refreshStatus()
         requestSync(0)
     }

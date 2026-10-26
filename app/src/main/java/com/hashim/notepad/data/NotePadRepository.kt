@@ -1472,6 +1472,21 @@ class NotePadRepository(
             db.update("text_blocks", ContentValues().apply { put("deleted_at", now); put("updated_at", now) }, "page_id = ? and deleted_at is null", arrayOf(pageId))
             textBlockIds.forEach { mark("text_blocks", it) }
 
+            // Keep the original row identity and bytes after removing active page content. The
+            // tombstone is local-only until the versioned RPC acknowledges that exact stroke id.
+            db.query(
+                "stroke_batches",
+                arrayOf("id", "page_id", "layer", "revision", "stroke_count", "data"),
+                "page_id = ?", arrayOf(pageId), null, null, "layer asc",
+            ).use { strokes ->
+                while (strokes.moveToNext()) {
+                    db.insertWithOnConflict("stroke_delete_tombstones", null, ContentValues().apply {
+                        put("id", strokes.getString(0)); put("page_id", strokes.getString(1)); put("layer", strokes.getInt(2))
+                        put("revision", strokes.getInt(3)); put("stroke_count", strokes.getInt(4)); put("data", strokes.getBlob(5))
+                        put("deleted_at", now); put("updated_at", now)
+                    }, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+            }
             db.delete("stroke_batches", "page_id = ?", arrayOf(pageId))
             mark("stroke_batches", pageId)
             db.delete("recognition", "page_id = ?", arrayOf(pageId))

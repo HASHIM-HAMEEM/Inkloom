@@ -33,6 +33,9 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
+        with:
+          # Google's removed legacy `tools` package is still a v3 default.
+          packages: 'platform-tools'
       - name: Install pinned compile platform
         run: sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
       - name: Host regression suite and Android test compilation

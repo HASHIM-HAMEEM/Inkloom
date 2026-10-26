@@ -41,6 +41,8 @@ Use JDK 21 and an Android SDK matching the versions declared by the Gradle proje
 
 ## Validation and release status
 
+The v50 continuation repairs outgoing ink deletion, per-layer conflict resolution and account/key-safe recovery, with restart-safe ownership reconciliation and targeted native accessibility coverage. See [v50 sync repairs](docs/SYNC-REPAIR-v50.md) and [v50 validation](docs/v50-validation.json). A private original-signing workflow and configured backend are still required for a correctly signed, cloud-enabled APK; unsigned inspection and disposable QA artifacts are not distribution releases.
+
 The v49 continuation addresses the confirmed `FULL-APP-REVIEW.html` findings Q01–Q21 and its adjacent storage, audio, account, rendering and accessibility safeguards. See [full-app repair verification](docs/FULL-APP-REPAIRS-v49.md) and [source-matching v49 validation](docs/v49-validation.json) for executed host/native evidence and the remaining signing, backend-activation and physical-device gates. A built unsigned inspection APK is not a released installable update.
 
 The v48 priority app-review repairs are documented in [content safety repairs](docs/CONTENT-SAFETY-v48.md), with source-matching results in [v48 validation](docs/v48-validation.json) and the [verification report](docs/VERIFICATION-v48.md). They cover sync/import/export safety, recording/restore integrity and automatic/batch recognition, including source-revision and claimed-save race fixes. Device/native/live-sync and compatible signing gates remain separate from host verification.
@@ -68,6 +70,7 @@ Repository/project identity is **Inkloom**. Existing Android package identifiers
 - [v47 audited OCR, handwriting ranking, mixed pages and offline Urdu corrections](docs/OCR-AUDIT-FIXES-v47.md)
 - [v48 priority sync/import/export, recording/restore and recognition safety repairs](docs/CONTENT-SAFETY-v48.md)
 - [v49 full-app audit repair verification and remaining activation gates](docs/FULL-APP-REPAIRS-v49.md)
+- [v50 durable ink deletion, per-layer conflicts and account-safe recovery](docs/SYNC-REPAIR-v50.md)
 - [Remaining OCR features and staged implementation recommendation — review only](docs/OCR-REMAINING-REVIEW.md)
 - [Inserted-image OCR source review](docs/OCR-IMAGE-SOURCE-REVIEW.md)
 - [OCR result-history migration source review](docs/OCR-HISTORY-SOURCE-REVIEW.md)

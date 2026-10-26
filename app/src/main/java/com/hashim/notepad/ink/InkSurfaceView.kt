@@ -338,6 +338,11 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         }
 
         override fun onSingleTapUp(event: MotionEvent): Boolean = seekAudioToItem(event.x, event.y)
+
+        override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+            performClick()
+            return true
+        }
     })
 
     // Lasso state (page coordinates)
@@ -2089,6 +2094,8 @@ class InkSurfaceView(context: Context) : FrameLayout(context) {
         observeStylusButtons(event)
         return super.onHoverEvent(event)
     }
+
+    override fun performClick(): Boolean = super.performClick()
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         observeStylusButtons(event, touchEvent = true)

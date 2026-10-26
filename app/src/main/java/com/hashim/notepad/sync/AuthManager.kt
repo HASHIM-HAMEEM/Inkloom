@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 /** Credentials captured by one sync pass; any session/key transition invalidates the fence. */
 data class AuthFence(val userId: String, val accessToken: String, val generation: Long)
@@ -25,11 +26,40 @@ class AuthManager(
     private val prefs = context.getSharedPreferences("notepad.auth", Context.MODE_PRIVATE)
     private val _storageError = MutableStateFlow<String?>(null)
     val storageError: StateFlow<String?> = _storageError
+    private val lock = Any()
+    private val generation = AtomicLong(0)
+    /**
+     * Sync readers hold this only while publishing a fenced local commit. Auth/key owners take
+     * the write side when changing ownership, so a managed transition cannot interleave with the
+     * final fence check and SQLite transaction. Network work must never be performed while holding
+     * either side of this lock.
+    */
+    private val syncOwnership = ReentrantReadWriteLock()
+
     private val _session = MutableStateFlow(load())
     val session: StateFlow<Session?> = _session
     val pendingConfirmationEmail: String? get() = prefs.getString(PENDING_CONFIRMATION_EMAIL, null)
-    private val lock = Any()
-    private val generation = AtomicLong(0)
+
+    init {
+        // Preserve eager migration for existing installs, but keep the actual protected write and
+        // legacy removal inside the same ownership boundary as the session state transition.
+        if (_session.value != null) runCatching {
+            withSyncWriteOwnership { migrateLegacySessionLocked() }
+        }.onFailure {
+            _storageError.value = AUTH_STORAGE_ERROR
+            _session.value = null
+        }
+    }
+
+    internal fun <T> withSyncReadOwnership(block: () -> T): T {
+        syncOwnership.readLock().lock()
+        return try { block() } finally { syncOwnership.readLock().unlock() }
+    }
+
+    internal fun <T> withSyncWriteOwnership(block: () -> T): T {
+        syncOwnership.writeLock().lock()
+        return try { block() } finally { syncOwnership.writeLock().unlock() }
+    }
 
     private fun decodeProtected(bytes: ByteArray): Session {
         val o = JSONObject(String(bytes, Charsets.UTF_8))
@@ -46,9 +76,6 @@ class AuthManager(
         return try {
             secrets.read(ProtectedSecretNames.AUTH_SESSION)?.let {
                 val loaded = decodeProtected(it)
-                if (prefs.contains("access") || prefs.contains("refresh")) {
-                    check(prefs.edit().remove("access").remove("refresh").commit()) { "Could not remove stale auth tokens" }
-                }
                 _storageError.value = null
                 return loaded
             }
@@ -59,13 +86,8 @@ class AuthManager(
                 _storageError.value = null
                 return null
             }
-            // One-way migration: write the complete token record durably first, then remove legacy plaintext.
-            // If the protected store is unavailable, this block throws before the plaintext is touched.
-            val migrated = Session(uid, prefs.getString("email", "") ?: "", access, refresh, prefs.getLong("exp", 0))
-            secrets.write(ProtectedSecretNames.AUTH_SESSION, sessionJson(migrated).toByteArray(Charsets.UTF_8))
-            check(prefs.edit().remove("access").remove("refresh").commit()) { "Could not remove legacy auth tokens" }
             _storageError.value = null
-            migrated
+            Session(uid, prefs.getString("email", "") ?: "", access, refresh, prefs.getLong("exp", 0))
         } catch (_: Exception) {
             // A Keystore can be temporarily unavailable during boot, restore, or lock-screen transitions.
             // Do not fall back to plaintext or erase it: remain signed out until a protected retry succeeds.
@@ -77,10 +99,41 @@ class AuthManager(
     /** Re-attempts protected-session read/migration after a transient Keystore/storage failure. */
     @Synchronized
     fun reload() {
-        val previous = _session.value
-        val next = load()
-        if (previous != next) generation.incrementAndGet()
-        _session.value = next
+        withSyncWriteOwnership {
+            try {
+                // A sync read never upgrades this lock: legacy migration is deliberately absent
+                // from load() and is performed only here while write-owned. Read the accepted
+                // protected record after acquiring ownership, not an earlier stale snapshot.
+                migrateLegacySessionLocked()
+                val next = load()
+                val previous = _session.value
+                if (previous != next) generation.incrementAndGet()
+                _session.value = next
+            } catch (_: Exception) {
+                _storageError.value = AUTH_STORAGE_ERROR
+                if (_session.value != null) generation.incrementAndGet()
+                _session.value = null
+            }
+        }
+    }
+
+    /** Completes one-way legacy auth migration. Caller must hold the sync write side. */
+    private fun migrateLegacySessionLocked() {
+        check(syncOwnership.isWriteLockedByCurrentThread()) { "Auth migration requires write ownership" }
+        val access = prefs.getString("access", null)
+        val refresh = prefs.getString("refresh", null)
+        if (access != null || refresh != null) {
+            // A protected record wins if another owner completed migration first. Otherwise the
+            // complete protected value is durable before either plaintext token is removed.
+            if (secrets.read(ProtectedSecretNames.AUTH_SESSION) == null) {
+                val uid = prefs.getString("uid", null) ?: return
+                val migrated = Session(uid, prefs.getString("email", "") ?: "", access.orEmpty(), refresh.orEmpty(), prefs.getLong("exp", 0))
+                check(migrated.accessToken.isNotBlank()) { "Legacy auth record is incomplete" }
+                secrets.write(ProtectedSecretNames.AUTH_SESSION, sessionJson(migrated).toByteArray(Charsets.UTF_8))
+            }
+            check(prefs.edit().remove("access").remove("refresh").commit()) { "Could not remove legacy auth tokens" }
+        }
+        _storageError.value = null
     }
 
     private fun sessionJson(s: Session) = JSONObject()
@@ -92,33 +145,37 @@ class AuthManager(
         .toString()
 
     private fun store(s: Session?) {
-        try {
-            if (s == null) {
-                // Never clear the visible session before the protected record is durably removed.
-                secrets.delete(ProtectedSecretNames.AUTH_SESSION)
-                check(prefs.edit().clear().commit()) { "Could not clear account metadata" }
-            } else {
-                // Protected write precedes metadata commit; a failed protected write cannot fall back to plaintext.
-                secrets.write(ProtectedSecretNames.AUTH_SESSION, sessionJson(s).toByteArray(Charsets.UTF_8))
-                check(prefs.edit().putString("uid", s.userId).putString("email", s.email).putLong("exp", s.expiresAt).commit()) {
-                    "Could not durably store account metadata"
+        withSyncWriteOwnership {
+            try {
+                if (s == null) {
+                    // Never clear the visible session before the protected record is durably removed.
+                    secrets.delete(ProtectedSecretNames.AUTH_SESSION)
+                    check(prefs.edit().clear().commit()) { "Could not clear account metadata" }
+                } else {
+                    // Protected write and metadata commit are both inside the ownership boundary.
+                    secrets.write(ProtectedSecretNames.AUTH_SESSION, sessionJson(s).toByteArray(Charsets.UTF_8))
+                    check(prefs.edit().putString("uid", s.userId).putString("email", s.email).putLong("exp", s.expiresAt).commit()) {
+                        "Could not durably store account metadata"
+                    }
                 }
+                _storageError.value = null
+                generation.incrementAndGet()
+                _session.value = s
+            } catch (e: Exception) {
+                _storageError.value = AUTH_STORAGE_ERROR
+                throw IllegalStateException(AUTH_STORAGE_ERROR, e)
             }
-            _storageError.value = null
-        } catch (e: Exception) {
-            _storageError.value = AUTH_STORAGE_ERROR
-            throw IllegalStateException(AUTH_STORAGE_ERROR, e)
         }
-        generation.incrementAndGet()
-        _session.value = s
     }
 
-    fun currentFence(): AuthFence = _session.value?.let { AuthFence(it.userId, it.accessToken, generation.get()) }
-        ?: throw IllegalStateException("Not signed in")
+    fun currentFence(): AuthFence = withSyncReadOwnership {
+        _session.value?.let { AuthFence(it.userId, it.accessToken, generation.get()) }
+            ?: throw IllegalStateException("Not signed in")
+    }
 
-    fun isCurrent(fence: AuthFence): Boolean {
-        val current = _session.value ?: return false
-        return current.userId == fence.userId && current.accessToken == fence.accessToken && generation.get() == fence.generation
+    fun isCurrent(fence: AuthFence): Boolean = withSyncReadOwnership {
+        val current = _session.value ?: return@withSyncReadOwnership false
+        current.userId == fence.userId && current.accessToken == fence.accessToken && generation.get() == fence.generation
     }
 
     fun requireCurrent(fence: AuthFence) {
