@@ -43,7 +43,7 @@ fun SplitPairPickerSheet(
 ) {
     val t = NotePadTheme.tokens
     val forwardIcon = if (LocalLayoutDirection.current == LayoutDirection.Rtl) AppIcons.ChevronLeft else AppIcons.ChevronRight
-    val notebooks by repo.notebooks().collectAsState(initial = emptyList())
+    val notebooks by remember(repo) { repo.notebooks() }.collectAsState(initial = emptyList())
     val primary = notebooks.firstOrNull { it.id == primaryNotebookId }
     val recent = remember(notebooks, primaryNotebookId) {
         notebooks.asSequence()

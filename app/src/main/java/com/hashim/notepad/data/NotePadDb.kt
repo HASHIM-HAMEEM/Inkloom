@@ -20,6 +20,7 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
         SCHEMA.split(Regex(";\\s*\\n(?=\\s*create)")).map { it.trim().removeSuffix(";") }.filter { it.isNotEmpty() }.forEach { db.execSQL(it) }
         db.execSQL(OUTBOX); db.execSQL(SYNC_META); db.execSQL(RECOGNITION_REVISIONS)
         installInkHistory(db)
+        installReadIndexes(db)
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -108,6 +109,7 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
             db.execSQL("alter table split_pairs add column deleted integer not null default 0")
         }
         if (oldVersion < 19) db.execSQL(RECOGNITION_REVISIONS)
+        if (oldVersion < 21) installReadIndexes(db)
         if (oldVersion < 20) {
             // Existing OCR rows have no trustworthy source provenance. Keep them for repair/export
             // history, but leave the new identity nullable so consumers can exclude them explicitly.
@@ -122,6 +124,11 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
     }
 
     companion object {
+        private fun installReadIndexes(db: SQLiteDatabase) {
+            db.execSQL("create index if not exists pages_active_order_idx on pages(notebook_id, sort_key, id) where deleted_at is null")
+            db.execSQL("create index if not exists pages_active_pdf_idx on pages(notebook_id) where deleted_at is null and kind = 'pdf'")
+        }
+
         /**
          * Builds up to 0.18.2 stored PDF marks pulled from sync without their id. Loading such a row crashed
          * the app on every launch. The server copies are intact, so drop the broken local rows and rewind
@@ -146,7 +153,7 @@ class NotePadDb(context: Context, name: String = "notepad.db") : SQLiteOpenHelpe
                 false
             }
 
-        const val VERSION = 20
+        const val VERSION = 21
 
         /** Rows changed locally and not yet pushed. row_id is the page id for stroke_batches and recognition. */
         const val OUTBOX = "create table if not exists outbox (table_name text not null, row_id text not null, primary key (table_name, row_id))"

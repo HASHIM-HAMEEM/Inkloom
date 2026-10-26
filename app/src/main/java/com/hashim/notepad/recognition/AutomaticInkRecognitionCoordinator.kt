@@ -107,7 +107,16 @@ class AutomaticInkRecognitionCoordinator(
             RecognitionCandidatePolicy.fallbackLanguagesFor(request.preferredLanguage),
         )
         val batches = languages.mapNotNull { language ->
-            if (!runCatching { recognizer.isModelDownloaded(language) }.getOrDefault(false)) {
+            if (!isCurrentRequest(request, isCurrent)) return
+            val downloaded = try {
+                recognizer.isModelDownloaded(language)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!isCurrentRequest(request, isCurrent)) return
+            if (!downloaded) {
                 null
             } else {
                 try {

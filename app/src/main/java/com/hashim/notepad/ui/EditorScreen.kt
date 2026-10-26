@@ -273,7 +273,7 @@ fun EditorScreen(
     val context = LocalContext.current
     val syncManager = remember(context) { SyncManager.get(context) }
     val syncStatus by syncManager.status.collectAsState()
-    val notebooks by repo.notebooks().collectAsState(initial = emptyList())
+    val notebooks by remember(repo) { repo.notebooks() }.collectAsState(initial = emptyList())
     val notebook = notebooks.firstOrNull { it.id == notebookId }
     val language = notebook?.language ?: "ar"
     val pageList by produceState<List<Page>?>(null, repo, notebookId) {
@@ -446,9 +446,9 @@ fun EditorScreen(
     var dirtyPageImages by remember(pageId) { mutableStateOf<Pair<String, List<PageImage>>?>(null) }
     var dirtyTextBlocks by remember(pageId) { mutableStateOf<List<TextBlock>?>(null) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    val textBlocks by repo.textBlocks(pageId).collectAsState(initial = emptyList())
+    val textBlocks by remember(repo, pageId) { repo.textBlocks(pageId) }.collectAsState(initial = emptyList())
     val audioObservedItemKeys = remember(pageId) { mutableSetOf<String>() }
-    val pdfMarks by repo.pdfMarks(notebookId).collectAsState(initial = emptyList())
+    val pdfMarks by remember(repo, notebookId) { repo.pdfMarks(notebookId) }.collectAsState(initial = emptyList())
     var editingBlock by remember { mutableStateOf<TextBlock?>(null) }
     var newBlockAt by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     val scope = rememberCoroutineScope()

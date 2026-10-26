@@ -144,10 +144,10 @@ fun PagesScreen(
     val wide = LocalConfiguration.current.screenWidthDp >= 600
     val gutter = if (wide) 28.dp else 16.dp
     var busy by remember { mutableStateOf<String?>(null) }
-    val pages by repo.pages(notebookId).collectAsState(initial = emptyList())
+    val pages by remember(repo, notebookId) { repo.pages(notebookId) }.collectAsState(initial = emptyList())
     var displayedPages by remember(notebookId) { mutableStateOf(emptyList<Page>()) }
     LaunchedEffect(pages) { displayedPages = pages }
-    val notebooks by repo.notebooks().collectAsState(initial = emptyList())
+    val notebooks by remember(repo) { repo.notebooks() }.collectAsState(initial = emptyList())
     val notebook = notebooks.firstOrNull { it.id == notebookId }
     val title = notebook?.title ?: ""
     val paper = notebook?.let { paperOf(it) } ?: Color.White

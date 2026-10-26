@@ -120,6 +120,8 @@ class ReviewQ11OcrSourceBindingHostTest {
         val name = "q11-v19-${UUID.randomUUID()}.db"
         context.openOrCreateDatabase(name, 0, null).use { db ->
             db.execSQL("create table pdf_marks (id text primary key)")
+            // Real v19 databases also contain pages; v21 adds indexes on its existing columns.
+            db.execSQL("create table pages (id text primary key, notebook_id text, sort_key real, deleted_at integer, kind text)")
             db.execSQL(
                 "create table ocr_words (page_id text not null, word_index integer not null, text text not null, left_pt real not null, top_pt real not null, right_pt real not null, bottom_pt real not null, confidence real not null, primary key(page_id, word_index))",
             )

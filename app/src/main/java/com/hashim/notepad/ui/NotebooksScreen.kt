@@ -171,11 +171,11 @@ fun NotebooksScreen(
     val libraryDrag = LocalLibraryDragState.current
     var libraryBounds by remember { mutableStateOf(Rect.Zero) }
     var movingNotebookId by remember { mutableStateOf<String?>(null) }
-    val notebooks by repo.notebooks().collectAsState(initial = emptyList())
+    val notebooks by remember(repo) { repo.notebooks() }.collectAsState(initial = emptyList())
     val foldersFlow = remember(repo) { repo.folders().map(::FolderSnapshot) }
     val folderSnapshot by foldersFlow.collectAsState(initial = FolderSnapshot(null))
     val folders = folderSnapshot.value.orEmpty()
-    val tags by repo.tags().collectAsState(initial = emptyList())
+    val tags by remember(repo) { repo.tags() }.collectAsState(initial = emptyList())
     val gridState = rememberLazyGridState()
     val headerCollapsed by remember {
         derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 36 }
@@ -590,7 +590,7 @@ fun NotebooksScreen(
     }
 
     actionsFor?.let { nb ->
-        val pages by repo.pages(nb.id).collectAsState(initial = emptyList())
+        val pages by remember(repo, nb.id) { repo.pages(nb.id) }.collectAsState(initial = emptyList())
         AppSheet(onDismissRequest = { actionsFor = null }) {
             Row(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 NotebookMiniCover(repo, nb, pages, Modifier.width(62.dp).height(78.dp))
@@ -1120,7 +1120,7 @@ private fun NotebookRow(
     onMore: () -> Unit,
 ) {
     val t = NotePadTheme.tokens
-    val pages by repo.pages(notebook.id).collectAsState(initial = emptyList())
+    val pages by remember(repo, notebook.id) { repo.pages(notebook.id) }.collectAsState(initial = emptyList())
     val interaction = remember { MutableInteractionSource() }
     val isPdf = pages.any { it.kind == PageKind.PDF }
     val radius = RoundedCornerShape(6.dp)
@@ -1262,7 +1262,7 @@ private fun ContinueReadingCard(
     phoneLayout: Boolean,
     onOpen: () -> Unit,
 ) {
-    val pages by repo.pages(notebook.id).collectAsState(initial = emptyList())
+    val pages by remember(repo, notebook.id) { repo.pages(notebook.id) }.collectAsState(initial = emptyList())
     val page = pages.getOrNull(notebook.lastPageIndex)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()

@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
 import com.hashim.notepad.search.SearchFilter
@@ -118,32 +120,23 @@ class NotePadRepository(
             instance ?: synchronized(this) { instance ?: NotePadRepository(context.applicationContext).also { instance = it } }
     }
 
-    fun notebooks(): Flow<List<Notebook>> = flow {
-        emit(loadNotebooks())
-        changes.collect { emit(loadNotebooks()) }
-    }.flowOn(Dispatchers.IO)
+    // Subscribe before the initial read. Coalesce bursts while a query is in flight, then
+    // suppress equal snapshots so unrelated saves do not recompose these consumers.
+    private fun <T> observeSnapshot(load: suspend () -> T): Flow<T> = changes
+        .onSubscription { emit(Unit) }.conflate().map { load() }
+        .distinctUntilChanged().flowOn(Dispatchers.IO)
 
-    fun folders(): Flow<List<Folder>> = flow {
-        emit(loadFolders())
-        changes.collect { emit(loadFolders()) }
-    }.flowOn(Dispatchers.IO)
+    fun notebooks(): Flow<List<Notebook>> = observeSnapshot { loadNotebooks() }
 
-    fun tags(): Flow<List<Tag>> = flow {
-        emit(loadTags())
-        changes.collect { emit(loadTags()) }
-    }.flowOn(Dispatchers.IO)
+    fun folders(): Flow<List<Folder>> = observeSnapshot { loadFolders() }
 
-    fun tagsForNotebook(notebookId: String): Flow<List<Tag>> = flow {
-        emit(loadTagsForNotebook(notebookId))
-        changes.collect { emit(loadTagsForNotebook(notebookId)) }
-    }.flowOn(Dispatchers.IO)
+    fun tags(): Flow<List<Tag>> = observeSnapshot { loadTags() }
 
-    fun pages(notebookId: String): Flow<List<Page>> = flow {
-        emit(loadPages(notebookId))
-        changes.collect { emit(loadPages(notebookId)) }
-    }.flowOn(Dispatchers.IO)
+    fun tagsForNotebook(notebookId: String): Flow<List<Tag>> = observeSnapshot { loadTagsForNotebook(notebookId) }
 
-    fun notebookCover(notebookId: String): Flow<NotebookCover> = changes.onStart { emit(Unit) }.map {
+    fun pages(notebookId: String): Flow<List<Page>> = observeSnapshot { loadPages(notebookId) }
+
+    fun notebookCover(notebookId: String): Flow<NotebookCover> = observeSnapshot {
         helper.readableDatabase.rawQuery(
             """select id, notebook_id, sort_key, kind, asset_id, pdf_page_index, width_pt, height_pt,
                       created_at, updated_at, bookmarked, rotation,
@@ -158,7 +151,7 @@ class NotePadRepository(
                 c.getInt(12) != 0,
             )
         }
-    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }
 
     private fun loadNotebooks(): List<Notebook> = helper.readableDatabase.rawQuery(
         """select n.id, n.title, n.cover_color, n.sort_order, n.created_at, n.updated_at, n.language,
@@ -232,10 +225,7 @@ class NotePadRepository(
         }
     }
 
-    fun pdfMarks(notebookId: String): Flow<List<PdfMark>> = flow {
-        emit(loadPdfMarks(notebookId))
-        changes.collect { emit(loadPdfMarks(notebookId)) }
-    }.flowOn(Dispatchers.IO)
+    fun pdfMarks(notebookId: String): Flow<List<PdfMark>> = observeSnapshot { loadPdfMarks(notebookId) }
 
     /**
      * Captures every database-backed input used by PDF export in one short transaction. The
@@ -795,15 +785,9 @@ class NotePadRepository(
         notifyChanged()
     }
 
-    fun textBlocks(pageId: String): Flow<List<TextBlock>> = flow {
-        emit(loadTextBlocks(pageId))
-        changes.collect { emit(loadTextBlocks(pageId)) }
-    }.flowOn(Dispatchers.IO)
+    fun textBlocks(pageId: String): Flow<List<TextBlock>> = observeSnapshot { loadTextBlocks(pageId) }
 
-    fun pageImages(pageId: String): Flow<List<PageImage>> = flow {
-        emit(loadPageImages(pageId))
-        changes.collect { emit(loadPageImages(pageId)) }
-    }.flowOn(Dispatchers.IO)
+    fun pageImages(pageId: String): Flow<List<PageImage>> = observeSnapshot { loadPageImages(pageId) }
 
     private fun loadPageImages(pageId: String, database: SQLiteDatabase = helper.readableDatabase): List<PageImage> = database.rawQuery(
         """select i.id, i.page_id, i.asset_id, i.x_pt, i.y_pt, i.w_pt, i.h_pt, i.updated_at, a.local_path
@@ -2032,8 +2016,7 @@ class NotePadRepository(
         notifyChanged()
     }
 
-    fun observeAsset(id: String): Flow<Asset?> = changes.onStart { emit(Unit) }
-        .map { asset(id) }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    fun observeAsset(id: String): Flow<Asset?> = observeSnapshot { asset(id) }
 
     suspend fun asset(id: String): Asset? = withContext(Dispatchers.IO) {
         helper.readableDatabase.rawQuery("select id, kind, local_path, byte_size, sha256, page_count, name from assets where id = ?", arrayOf(id)).use { c ->
@@ -2208,10 +2191,7 @@ class NotePadRepository(
         SaveWriteResult(pageId, saveGeneration, revision)
     }
 
-    fun audioRecordings(notebookId: String): Flow<List<AudioRecording>> = flow {
-        emit(loadAudioRecordings(notebookId))
-        changes.collect { emit(loadAudioRecordings(notebookId)) }
-    }.flowOn(Dispatchers.IO)
+    fun audioRecordings(notebookId: String): Flow<List<AudioRecording>> = observeSnapshot { loadAudioRecordings(notebookId) }
 
     private fun loadAudioRecordings(notebookId: String): List<AudioRecording> =
         helper.readableDatabase.rawQuery(

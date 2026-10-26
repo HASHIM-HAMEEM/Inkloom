@@ -85,7 +85,7 @@ fun SplitViewScreen(
     initialSearchQuery: String? = null,
     onInitialSearchApplied: (String) -> Unit = {},
 ) {
-    val notebooks by repo.notebooks().collectAsState(initial = emptyList())
+    val notebooks by remember(repo) { repo.notebooks() }.collectAsState(initial = emptyList())
     var pair by remember(openedNotebookId) { mutableStateOf<SplitPair?>(null) }
     var pairLoaded by remember(openedNotebookId) { mutableStateOf(false) }
     LaunchedEffect(openedNotebookId) {
@@ -121,8 +121,8 @@ fun SplitViewScreen(
         return
     }
 
-    val leftPages by repo.pages(visualLeftId).collectAsState(initial = emptyList())
-    val rightPages by repo.pages(visualRightId).collectAsState(initial = emptyList())
+    val leftPages by remember(repo, visualLeftId) { repo.pages(visualLeftId) }.collectAsState(initial = emptyList())
+    val rightPages by remember(repo, visualRightId) { repo.pages(visualRightId) }.collectAsState(initial = emptyList())
     var pagePositions by rememberSaveable(savedPair.id) {
         mutableStateOf(
             mapOf(
@@ -350,7 +350,7 @@ private fun SplitDocumentPane(
     onPageChange: (String) -> Unit,
     onClose: () -> Unit,
 ) {
-    val pages by repo.pages(notebookId).collectAsState(initial = emptyList())
+    val pages by remember(repo, notebookId) { repo.pages(notebookId) }.collectAsState(initial = emptyList())
     var pageId by rememberSaveable(notebookId) { mutableStateOf(initialPageId) }
     var editingPdfPageId by rememberSaveable(notebookId) { mutableStateOf<String?>(null) }
     LaunchedEffect(initialPageId, pages, initialSearchQuery) {
