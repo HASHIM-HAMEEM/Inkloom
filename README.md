@@ -34,12 +34,16 @@ Use JDK 21 and an Android SDK matching the versions declared by the Gradle proje
 4. For owner-signed distribution, configure the private key locally following [release setup](docs/RELEASE-SETUP.md), then run:
 
    ```bash
-   ./gradlew :app:assembleRelease :app:bundleRelease
+   ./gradlew :app:assembleCloudRelease
    ```
 
-`local.properties`, signing properties, private keystores, build outputs and local caches are excluded from Git. The repository contains only the **public** upload certificate. Private key backup material is kept separately and must never be committed.
+The current phone release is `cloudRelease`, with the existing standalone-v1 signer, public Supabase client configuration, launcher name Inkloom and application ID `com.hashim.notepad.standalone`. The historical `release`/`bundleRelease` variant has a different owner-signer contract; do not substitute it for this installed app's update. See [cloud release setup](docs/RELEASE-CLOUD.md).
+
+`local.properties`, signing properties, private keystores, build outputs and local caches are excluded from Git. The repository contains only **public** certificates. Private key backup material is kept separately and must never be committed.
 
 ## Validation and release status
+
+The v52 / 0.20.0 cloud release includes the real configured backend and reuses the prior new-key phone APK's signing identity. Real email sign-in, invalid-credential rejection, refresh, native Keystore persistence/restart/sign-out, exact-synthetic-ID two-client encrypted sync, CAS conflicts/retry/deletions and private encrypted storage were exercised. The complete host run reports **821 cases: 813 passed, 8 existing native-PDF screenshot skips, zero failures/errors**; signed ARM64 assembly and lint completed with no errors. See [v52 release verification](docs/FINAL-CLOUD-RELEASE-v52.md) and [v52 validation](docs/v52-validation.json). The account's unknown existing encryption passphrase and physical ARM64 hardware remain distinct unverified gates; no zero-bug or Play Store certification is claimed.
 
 The v50 continuation repairs outgoing ink deletion, per-layer conflict resolution and account/key-safe recovery, with restart-safe ownership reconciliation and targeted native accessibility coverage. See [v50 sync repairs](docs/SYNC-REPAIR-v50.md) and [v50 validation](docs/v50-validation.json). A private original-signing workflow and configured backend are still required for a correctly signed, cloud-enabled APK; unsigned inspection and disposable QA artifacts are not distribution releases.
 
@@ -55,7 +59,7 @@ Validation files are dated packaging snapshots. Their `git_committed: false` / `
 
 The v41 baseline completed **401 host tests: 393 passed and 8 skipped**, with no failures or errors. The skips are native-PDF host fixture limitations. APK package identity, signature continuity and 16 KB ZIP alignment were checked.
 
-Physical Nothing/Xiaomi phone/tablet testing, drag-shadow smoothness, stylus behavior and authenticated two-device end-to-end testing remain release gates. The earlier native Arabic OCR smoke issue is still unresolved. Owner-signed artifacts are **release candidates**, not a claim of production readiness or a Play Store publication.
+Historical validation records retain the limits of their original build. The latest v52 evidence supersedes the earlier unconfigured-cloud and missing-new-key-signature gates: native sign-in and exact-scoped two-client live sync were executed. Physical Nothing/Xiaomi phone/tablet testing, drag-shadow/stylus behavior, the account's existing passphrase unlock and representative Arabic/Urdu OCR accuracy still require their own evidence. A signed APK is not a claim of universal production certification or Play Store publication.
 
 Repository/project identity is **Inkloom**. Existing Android package identifiers and v41 runtime labels are retained in this imported baseline to avoid invalidating installation/update compatibility or separating users from their notes. Future branding changes should preserve application ID and signer continuity unless an explicit migration is planned.
 
@@ -71,6 +75,7 @@ Repository/project identity is **Inkloom**. Existing Android package identifiers
 - [v48 priority sync/import/export, recording/restore and recognition safety repairs](docs/CONTENT-SAFETY-v48.md)
 - [v49 full-app audit repair verification and remaining activation gates](docs/FULL-APP-REPAIRS-v49.md)
 - [v50 durable ink deletion, per-layer conflicts and account-safe recovery](docs/SYNC-REPAIR-v50.md)
+- [v52 signed cloud release, native auth and live encrypted-sync verification](docs/FINAL-CLOUD-RELEASE-v52.md)
 - [Remaining OCR features and staged implementation recommendation — review only](docs/OCR-REMAINING-REVIEW.md)
 - [Inserted-image OCR source review](docs/OCR-IMAGE-SOURCE-REVIEW.md)
 - [OCR result-history migration source review](docs/OCR-HISTORY-SOURCE-REVIEW.md)

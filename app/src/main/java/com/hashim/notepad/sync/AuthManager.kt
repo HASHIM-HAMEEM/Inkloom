@@ -36,15 +36,18 @@ class AuthManager(
     */
     private val syncOwnership = ReentrantReadWriteLock()
 
-    private val _session = MutableStateFlow(load())
+    private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session
     val pendingConfirmationEmail: String? get() = prefs.getString(PENDING_CONFIRMATION_EMAIL, null)
 
     init {
         // Preserve eager migration for existing installs, but keep the actual protected write and
         // legacy removal inside the same ownership boundary as the session state transition.
-        if (_session.value != null) runCatching {
-            withSyncWriteOwnership { migrateLegacySessionLocked() }
+        runCatching {
+            withSyncWriteOwnership {
+                migrateLegacySessionLocked()
+                _session.value = load()
+            }
         }.onFailure {
             _storageError.value = AUTH_STORAGE_ERROR
             _session.value = null
@@ -69,7 +72,7 @@ class AuthManager(
             accessToken = o.getString("access_token"),
             refreshToken = o.optString("refresh_token"),
             expiresAt = o.optLong("expires_at", 0),
-        )
+        ).also(::requireUsableSession)
     }
 
     private fun load(): Session? {
@@ -79,15 +82,8 @@ class AuthManager(
                 _storageError.value = null
                 return loaded
             }
-            val uid = prefs.getString("uid", null)
-            val access = prefs.getString("access", null).orEmpty()
-            val refresh = prefs.getString("refresh", null).orEmpty()
-            if (uid == null || access.isBlank()) {
-                _storageError.value = null
-                return null
-            }
             _storageError.value = null
-            Session(uid, prefs.getString("email", "") ?: "", access, refresh, prefs.getLong("exp", 0))
+            null
         } catch (_: Exception) {
             // A Keystore can be temporarily unavailable during boot, restore, or lock-screen transitions.
             // Do not fall back to plaintext or erase it: remain signed out until a protected retry succeeds.
@@ -125,11 +121,16 @@ class AuthManager(
         if (access != null || refresh != null) {
             // A protected record wins if another owner completed migration first. Otherwise the
             // complete protected value is durable before either plaintext token is removed.
-            if (secrets.read(ProtectedSecretNames.AUTH_SESSION) == null) {
+            val accepted = secrets.read(ProtectedSecretNames.AUTH_SESSION)
+            if (accepted == null) {
                 val uid = prefs.getString("uid", null) ?: return
                 val migrated = Session(uid, prefs.getString("email", "") ?: "", access.orEmpty(), refresh.orEmpty(), prefs.getLong("exp", 0))
-                check(migrated.accessToken.isNotBlank()) { "Legacy auth record is incomplete" }
+                requireUsableSession(migrated)
                 secrets.write(ProtectedSecretNames.AUTH_SESSION, sessionJson(migrated).toByteArray(Charsets.UTF_8))
+            } else {
+                // A corrupt/incomplete protected record must not erase the only recoverable
+                // legacy bytes. Validate without publishing plaintext or replacing the record.
+                decodeProtected(accepted)
             }
             check(prefs.edit().remove("access").remove("refresh").commit()) { "Could not remove legacy auth tokens" }
         }
@@ -144,6 +145,12 @@ class AuthManager(
         .put("expires_at", s.expiresAt)
         .toString()
 
+    private fun requireUsableSession(s: Session) {
+        require(s.userId.isNotBlank()) { "Auth response did not include a user id" }
+        require(s.accessToken.isNotBlank()) { "Auth response did not include an access token" }
+        require(s.refreshToken.isNotBlank()) { "Auth response did not include a refresh token" }
+    }
+
     private fun store(s: Session?) {
         withSyncWriteOwnership {
             try {
@@ -152,6 +159,7 @@ class AuthManager(
                     secrets.delete(ProtectedSecretNames.AUTH_SESSION)
                     check(prefs.edit().clear().commit()) { "Could not clear account metadata" }
                 } else {
+                    requireUsableSession(s)
                     // Protected write and metadata commit are both inside the ownership boundary.
                     secrets.write(ProtectedSecretNames.AUTH_SESSION, sessionJson(s).toByteArray(Charsets.UTF_8))
                     check(prefs.edit().putString("uid", s.userId).putString("email", s.email).putLong("exp", s.expiresAt).commit()) {
@@ -182,17 +190,17 @@ class AuthManager(
         if (!isCurrent(fence)) throw AccountTransitionException()
     }
 
-    private fun parse(json: String, fallbackEmail: String): Session {
+    private fun parse(json: String, fallbackEmail: String, fallbackUserId: String = ""): Session {
         val o = JSONObject(json)
         val user = o.optJSONObject("user")
         val expiresIn = o.optLong("expires_in", 3600)
         return Session(
-            userId = user?.optString("id") ?: "",
+            userId = user?.optString("id").orEmpty().ifBlank { fallbackUserId },
             email = user?.optString("email")?.takeIf { it.isNotEmpty() } ?: fallbackEmail,
             accessToken = o.getString("access_token"),
             refreshToken = o.optString("refresh_token"),
             expiresAt = System.currentTimeMillis() + expiresIn * 1000,
-        )
+        ).also(::requireUsableSession)
     }
 
     private fun body(email: String, password: String) = JSONObject().put("email", email).put("password", password).toString()
@@ -200,6 +208,8 @@ class AuthManager(
     /** Returns null on success, or a user-facing message when email confirmation is pending. */
     fun signUp(email: String, password: String): String? {
         val cleanEmail = email.trim()
+        require(cleanEmail.isNotBlank()) { "Email is required" }
+        require(password.isNotEmpty()) { "Password is required" }
         val r = SupabaseHttp.json("POST", "/auth/v1/signup?redirect_to=notepad%3A%2F%2Fauth-callback", null, body(cleanEmail, password)).orThrow()
         val o = JSONObject(r.text)
         if (!o.has("access_token")) {
@@ -213,12 +223,16 @@ class AuthManager(
 
     fun resendSignUpConfirmation(email: String) {
         val cleanEmail = email.trim()
+        require(cleanEmail.isNotBlank()) { "Email is required" }
         val json = JSONObject().put("type", "signup").put("email", cleanEmail).toString()
         SupabaseHttp.json("POST", "/auth/v1/resend?redirect_to=notepad%3A%2F%2Fauth-callback", null, json).orThrow()
         check(prefs.edit().putString(PENDING_CONFIRMATION_EMAIL, cleanEmail).commit())
     }
 
     fun completeEmailConfirmation(accessToken: String, refreshToken: String, expiresIn: Long) {
+        require(accessToken.isNotBlank()) { "The confirmation link did not include an access token" }
+        require(refreshToken.isNotBlank()) { "The confirmation link did not include a refresh token" }
+        require(expiresIn >= 0) { "The confirmation link has an invalid expiry" }
         val user = JSONObject(SupabaseHttp.json("GET", "/auth/v1/user", accessToken).orThrow().text)
         val userId = user.optString("id").takeIf { it.isNotBlank() } ?: throw IllegalStateException("The confirmation link did not return a user")
         val email = user.optString("email").takeIf { it.isNotBlank() } ?: pendingConfirmationEmail.orEmpty()
@@ -227,19 +241,22 @@ class AuthManager(
     }
 
     fun signIn(email: String, password: String) {
-        val r = SupabaseHttp.json("POST", "/auth/v1/token?grant_type=password", null, body(email, password))
+        val cleanEmail = email.trim()
+        require(cleanEmail.isNotBlank()) { "Email is required" }
+        require(password.isNotEmpty()) { "Password is required" }
+        val r = SupabaseHttp.json("POST", "/auth/v1/token?grant_type=password", null, body(cleanEmail, password))
         if (!r.ok) {
             val msg = runCatching { JSONObject(r.text).let { it.optString("error_description").ifEmpty { it.optString("msg").ifEmpty { it.optString("message") } } } }.getOrNull()
             throw HttpException(r.code, msg?.ifEmpty { null } ?: r.text.take(200))
         }
-        store(parse(r.text, email))
+        store(parse(r.text, cleanEmail))
         check(prefs.edit().remove(PENDING_CONFIRMATION_EMAIL).commit())
     }
 
     fun signOut() {
         val s = _session.value
         store(null)
-        if (s != null) runCatching { SupabaseHttp.json("POST", "/auth/v1/logout", s.accessToken) }
+        if (s != null) runCatching { SupabaseHttp.json("POST", "/auth/v1/logout?scope=local", s.accessToken) }
     }
 
     /** A valid access token, refreshing first when it expires within a minute. */
@@ -255,7 +272,7 @@ class AuthManager(
                 throw IllegalStateException("Session expired. Add your sync account again; your local notes are safe.")
             }
             r.orThrow()
-            val next = parse(r.text, cur.email).let { if (it.userId.isEmpty()) it.copy(userId = cur.userId) else it }
+            val next = parse(r.text, cur.email, cur.userId)
             store(next)
             return next.accessToken
         }

@@ -49,10 +49,28 @@ internal object SyncConvergence {
         require(rows.length() == 1) { "sync_apply_row returned ${rows.length()} rows" }
         val item = rows.getJSONObject(0)
         val row = item.opt("current_row").takeUnless { it == null || it == JSONObject.NULL }?.let { JSONObject(it.toString()) }
+        val applied = item.optBoolean("applied", false)
+        val conflict = item.optBoolean("conflict", false)
+        // An applied response is the only point at which push() may later clear the
+        // outbox. Require the server's committed row and ordering token here; otherwise
+        // a truncated/misconfigured RPC response could be treated as a successful write
+        // and permanently discard a local pending mutation.
+        if (applied && (row == null || row.optLong("sync_version", 0L) <= 0L)) {
+            throw SyncCompatibilityException("sync_apply_row returned an applied row without a server sync_version")
+        }
+        // A conflict is only actionable when the server supplies a retained candidate. A
+        // null/zero-version row can represent an ownership or UUID denial, but it is not a
+        // trustworthy candidate: reject it before the caller can record a bogus conflict or
+        // accidentally treat the queued local mutation as handled.
+        if (conflict && (row == null || row.optLong("sync_version", 0L) <= 0L)) {
+            throw SyncCompatibilityException("sync_apply_row returned a conflict without a retained server row and sync_version")
+        }
+        if (applied && conflict) throw SyncCompatibilityException("sync_apply_row returned both applied and conflict")
+        if (!applied && !conflict) throw SyncCompatibilityException("sync_apply_row returned neither applied nor conflict")
         return SyncApplyResult(
-            applied = item.optBoolean("applied", false),
+            applied = applied,
             inserted = item.optBoolean("inserted", false),
-            conflict = item.optBoolean("conflict", false),
+            conflict = conflict,
             row = row,
         )
     }

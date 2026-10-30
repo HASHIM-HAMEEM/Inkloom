@@ -234,25 +234,30 @@ fun NotePadApp(
     LaunchedEffect(initialAuthCallback) {
         val callback = initialAuthCallback ?: return@LaunchedEffect
         try {
-        screen = Screen.Account
-        val parameters = parseAuthCallback(callback.encodedFragment.orEmpty())
-        val error = parameters["error_description"] ?: parameters["error"]
-        if (!error.isNullOrBlank()) {
-            Toast.makeText(context, error, Toast.LENGTH_LONG).show()
-            return@LaunchedEffect
-        }
-        val accessToken = parameters["access_token"]
-        val refreshToken = parameters["refresh_token"]
-        if (accessToken.isNullOrBlank() || refreshToken.isNullOrBlank()) {
-            Toast.makeText(context, "The confirmation link is missing session details", Toast.LENGTH_LONG).show()
-            return@LaunchedEffect
-        }
-        val expiresIn = parameters["expires_in"]?.toLongOrNull() ?: 3600L
-        runCatching {
-            SyncManager.get(context).completeEmailConfirmation(accessToken, refreshToken, expiresIn)
-        }.onFailure {
-            Toast.makeText(context, it.message ?: "Could not confirm the account", Toast.LENGTH_LONG).show()
-        }
+            screen = Screen.Account
+            when (val decision = AuthCallbackPolicy.parse(callback)) {
+                is AuthCallbackDecision.Reject -> {
+                    Toast.makeText(context, decision.message, Toast.LENGTH_LONG).show()
+                }
+                is AuthCallbackDecision.Confirm -> {
+                    val sync = SyncManager.get(context)
+                    if (sync.auth.session.value != null) {
+                        // A browser callback is not consent to replace the active owner. The
+                        // user must disconnect first, preserving the existing ownership fence.
+                        Toast.makeText(context, "Disconnect the current account before confirming another one", Toast.LENGTH_LONG).show()
+                        return@LaunchedEffect
+                    }
+                    runCatching {
+                        sync.completeEmailConfirmation(
+                            decision.session.accessToken,
+                            decision.session.refreshToken,
+                            decision.session.expiresIn,
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, it.message ?: "Could not confirm the account", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
         } finally {
             initialPdfEventId?.let(onInboundViewConsumed)
         }
@@ -531,12 +536,3 @@ fun NotePadApp(
 }
 
 private fun depth(s: Screen) = when (s) { Screen.Notebooks -> 0; Screen.Search, Screen.Settings -> 1; Screen.Account -> 2; is Screen.Pages -> 1; is Screen.Editor, is Screen.Read, is Screen.Split -> 2 }
-
-private fun parseAuthCallback(fragment: String): Map<String, String> =
-    fragment.split('&').mapNotNull { parameter ->
-        val separator = parameter.indexOf('=')
-        if (separator < 0) return@mapNotNull null
-        val key = Uri.decode(parameter.substring(0, separator).replace("+", "%20"))
-        val value = Uri.decode(parameter.substring(separator + 1).replace("+", "%20"))
-        key to value
-    }.toMap()

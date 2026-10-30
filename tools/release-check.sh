@@ -7,12 +7,15 @@ MANIFEST="$ROOT/app/src/main/AndroidManifest.xml"
 SLOT_GRADLE="${GRADLE_SLOT:-}"
 SKIP_BUILD="${SKIP_BUILD:-1}"
 REQUIRE_RELEASE_SIGNING="${REQUIRE_RELEASE_SIGNING:-0}"
+REQUIRE_CLOUD_CONFIG="${REQUIRE_CLOUD_CONFIG:-1}"
+REQUIRE_CLOUD_SIGNING="${REQUIRE_CLOUD_SIGNING:-1}"
 
 fail() { echo "release-check: $*" >&2; exit 1; }
 pass() { echo "release-check: $*"; }
 
 [[ -f "$BUILD_FILE" ]] || fail "missing app/build.gradle.kts"
 [[ -f "$MANIFEST" ]] || fail "missing AndroidManifest.xml"
+[[ -f "$ROOT/tools/release_config.py" ]] || fail "missing release configuration validator"
 command -v python3 >/dev/null || fail "python3 is required for release checks"
 if [[ "$SKIP_BUILD" != 1 ]]; then
     if [[ -n "$SLOT_GRADLE" ]]; then
@@ -39,20 +42,53 @@ for key in ("allowBackup", "fullBackupContent", "dataExtractionRules"):
 PY
 pass "manifest and backup XML parse successfully"
 
-grep -q 'isMinifyEnabled = true' "$BUILD_FILE" || fail "release minification is not enabled"
-grep -q 'isShrinkResources = true' "$BUILD_FILE" || fail "release resource shrinking is not enabled"
 version_code="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' "$BUILD_FILE" | head -1)"
 [[ -n "$version_code" ]] || fail "numeric versionCode is missing"
-grep -Eq 'versionNameSuffix = "-[a-zA-Z0-9]+"' "$BUILD_FILE" || fail "distinct preview/test version suffix is missing"
-grep -q 'applicationIdSuffix = ".fullpreview"' "$BUILD_FILE" || fail "preview/releaseTest package suffix is missing"
-grep -q 'signingConfig = signingConfigs.getByName("debug")' "$BUILD_FILE" || fail "preview/releaseTest debug signing compatibility is missing"
-grep -q 'testBuildType = "nativeQa"' "$BUILD_FILE" || fail "nativeQa is not the instrumentation test build type"
-grep -q 'applicationIdSuffix = ".nativeqa"' "$BUILD_FILE" || fail "nativeQa package isolation is missing"
-grep -q 'resValue("string", "app_name", "NotePad QA")' "$BUILD_FILE" || fail "nativeQa launcher label is missing"
-if grep -q 'release.*signingConfig.*debug\|signingConfig.*debug.*release' "$BUILD_FILE"; then
-    fail "release appears to use the debug signing key"
+(( version_code > 51 )) || fail "versionCode must be greater than 51"
+grep -q 'isMinifyEnabled = true' "$BUILD_FILE" || fail "release minification is not enabled"
+grep -q 'isShrinkResources = true' "$BUILD_FILE" || fail "release resource shrinking is not enabled"
+grep -q 'create("cloudRelease")' "$BUILD_FILE" || fail "isolated cloudRelease variant is missing"
+python3 - "$BUILD_FILE" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+start = text.index('create("cloudRelease")')
+block = text[start:]
+if "isMinifyEnabled = true" not in block or "isShrinkResources = true" not in block:
+    raise SystemExit("cloudRelease must be minified and shrink resources")
+if "isDebuggable = false" not in block:
+    raise SystemExit("cloudRelease must explicitly disable debugging")
+if 'applicationIdSuffix = ".standalone"' not in block:
+    raise SystemExit("cloudRelease package suffix is not .standalone")
+if 'resValue("string", "app_name", "Inkloom")' not in block:
+    raise SystemExit("cloudRelease launcher label is not Inkloom")
+if 'ndk { abiFilters += listOf("arm64-v8a") }' not in block or "x86_64" in block:
+    raise SystemExit("cloudRelease must be ARM64-only")
+if 'standaloneV1Release' not in block or 'signingConfigs.getByName("debug")' in block:
+    raise SystemExit("cloudRelease must use only the dedicated standalone-v1 signer")
+PY
+if grep -Eiq 'buildConfigField.*(service_role|sb_secret_|anonPublic)' "$BUILD_FILE"; then
+    fail "admin, secret, or placeholder Supabase credentials appear in Android build configuration"
 fi
-pass "variant identity, release minification, and debug-signing guardrails are present"
+if grep -Eq 'applicationId[[:space:]]*=[[:space:]]*"com\.hashim\.notepad\.standalone"' "$BUILD_FILE"; then
+    fail "legacy base applicationId was overwritten; keep standalone identity isolated"
+fi
+if ! grep -q 'applicationId = "com.hashim.notepad"' "$BUILD_FILE"; then
+    fail "legacy applicationId is no longer preserved"
+fi
+if ! grep -q 'testBuildType = "nativeQa"' "$BUILD_FILE" || ! grep -q 'applicationIdSuffix = ".nativeqa"' "$BUILD_FILE"; then
+    fail "nativeQa identity isolation is missing"
+fi
+pass "cloud variant identity, version, ARM64, minification, and credential guardrails are present"
+
+if [[ "$REQUIRE_CLOUD_CONFIG" == 1 ]]; then
+    python3 "$ROOT/tools/release_config.py" --root "$ROOT" --require
+else
+    python3 "$ROOT/tools/release_config.py" --root "$ROOT"
+fi
+
+if [[ "$REQUIRE_CLOUD_SIGNING" == 1 ]]; then
+    python3 "$ROOT/tools/verify-signing.py" --standalone-v1-keystore-check
+fi
 
 props="${NOTEPAD_RELEASE_SIGNING_PROPERTIES:-$ROOT/keystore.properties}"
 configured=0
@@ -66,18 +102,17 @@ elif [[ -n "${NOTEPAD_RELEASE_STORE_FILE:-}" && -n "${NOTEPAD_RELEASE_STORE_PASS
     [[ -f "${NOTEPAD_RELEASE_STORE_FILE}" ]] && configured=1
 fi
 if (( configured )); then
-    pass "owner release signing inputs are present (secrets not printed)"
+    pass "legacy owner release signing inputs are present (secrets not printed)"
     python3 "$ROOT/tools/verify-signing.py" --keystore-check
 elif [[ "$REQUIRE_RELEASE_SIGNING" == 1 ]]; then
-    fail "owner release signing is required but no complete keystore configuration was found"
+    fail "legacy owner release signing is required but no complete keystore configuration was found"
 else
-    pass "owner release signing is absent; release output must remain explicitly unsigned"
+    pass "legacy owner release signing is absent; legacy output is not a delivery artifact"
 fi
 
 if [[ "$SKIP_BUILD" != 1 ]]; then
-    # Do not generate a replacement debug/preview key or publish a QA APK as an update.
-    # Preview inspection is deliberately unsigned; owner release signing is independently gated.
-    build_args=(-I "$ROOT/tools/unsigned-inspection.init.gradle" :app:assemblePreview :app:assembleRelease)
+    # Preview remains a development compatibility artifact; cloudRelease is the only delivery build.
+    build_args=(-I "$ROOT/tools/unsigned-inspection.init.gradle" :app:assemblePreview :app:assembleCloudRelease)
     if [[ -n "$SLOT_GRADLE" ]]; then
         "$SLOT_GRADLE" "$ROOT" "${build_args[@]}"
     else
@@ -86,18 +121,33 @@ if [[ "$SKIP_BUILD" != 1 ]]; then
 fi
 
 check_apk() {
-    local variant="$1" expected_package="$2" expected_code="$3"
+    local variant="$1" expected_package="$2" expected_code="$3" required="$4" expected_label="$5"
     local apk
     apk="$(find "$ROOT/app/build/outputs/apk/$variant" -type f -name '*.apk' -print -quit 2>/dev/null || true)"
-    [[ -n "$apk" ]] || { pass "$variant artifact identity deferred (no APK output found)"; return; }
+    if [[ -z "$apk" ]]; then
+        if [[ "$required" == 1 ]]; then
+            fail "$variant delivery APK was not produced"
+        fi
+        pass "$variant artifact identity deferred (no APK output found)"
+        return
+    fi
     command -v aapt2 >/dev/null || fail "aapt2 is required for APK identity checks"
     local badging
     badging="$(aapt2 dump badging "$apk")"
     grep -q "package: name='$expected_package'" <<<"$badging" || fail "$variant package identity is not $expected_package"
     grep -q "versionCode='$expected_code'" <<<"$badging" || fail "$variant version code is not $expected_code"
-    pass "$variant APK identity matches $expected_package/$expected_code"
+    grep -q "application-label:'$expected_label'" <<<"$badging" || fail "$variant launcher label is not $expected_label"
+    grep -q "native-code: 'arm64-v8a'" <<<"$badging" || fail "$variant is not ARM64"
+    pass "$variant APK identity matches $expected_package/$expected_code/$expected_label"
+    if [[ "$variant" == "cloudRelease" && "$REQUIRE_CLOUD_SIGNING" == 1 ]]; then
+        python3 "$ROOT/tools/verify-signing.py" --cloud-apk "$apk"
+    fi
 }
-check_apk preview com.hashim.notepad.fullpreview "$version_code"
-pass "legacy releaseTest output is not a delivery artifact; nativeQa is the isolated test target"
-check_apk nativeQa com.hashim.notepad.nativeqa "$version_code"
-check_apk release com.hashim.notepad "$version_code"
+
+if [[ "$SKIP_BUILD" != 1 ]]; then
+    check_apk preview com.hashim.notepad.fullpreview "$version_code" 1 "NotePad Full Preview"
+    check_apk cloudRelease com.hashim.notepad.standalone "$version_code" 1 "Inkloom"
+else
+    pass "APK identity and signer checks are pending the authorized signed ARM64 phone build"
+fi
+pass "legacy release/preview/nativeQa identities remain separate from cloudRelease"

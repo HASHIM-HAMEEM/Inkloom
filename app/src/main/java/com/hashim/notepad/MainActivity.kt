@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import com.hashim.notepad.ui.NotePadApp
 import com.hashim.notepad.ui.NotePadTheme
 import com.hashim.notepad.ui.Settings
+import com.hashim.notepad.ui.AuthCallbackPolicy
 import com.hashim.notepad.audio.AudioRecordingService
 import com.hashim.notepad.ink.StylusInputDiagnostics
 import com.hashim.notepad.ink.InkSurfaceView
@@ -37,6 +38,9 @@ data class InboundViewEvent(val id: String, val uri: Uri)
 
 internal fun shouldHandleInboundEvent(eventId: String?, handledId: String?): Boolean =
     !eventId.isNullOrBlank() && eventId != handledId
+
+internal fun authCallbackFrom(uri: Uri?): Uri? =
+    uri?.takeIf { AuthCallbackPolicy.isAuthCallback(it) }
 
 class MainActivity : ComponentActivity() {
     private val launchUri = mutableStateOf<InboundViewEvent?>(null)
@@ -113,7 +117,7 @@ class MainActivity : ComponentActivity() {
                 CrashReportPrompt()
                 val uri by launchUri
                 val share by launchShare
-                val authCallback = uri?.uri?.takeIf { it.scheme == "notepad" && it.host == "auth-callback" }
+                val authCallback = authCallbackFrom(uri?.uri)
                 val initialPdf = uri?.takeIf { authCallback == null }?.uri
                 NotePadApp(
                     initialPdf,
@@ -180,7 +184,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(SHARE_HANDLED_KEY, handledShareKey)
         outState.putString(VIEW_HANDLED_KEY, handledViewKey)
-        launchUri.value?.takeUnless { it.uri.scheme == "notepad" && it.uri.host == "auth-callback" }?.let {
+        launchUri.value?.takeUnless { authCallbackFrom(it.uri) != null }?.let {
             outState.putString(VIEW_EVENT_KEY, it.id)
             outState.putString(VIEW_URI_KEY, it.uri.toString())
         }

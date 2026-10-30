@@ -274,6 +274,84 @@ class SyncConvergenceContractTest {
         assertTrue(threw)
     }
 
+    @Test
+    fun appliedResponseWithoutCommittedVersionFailsClosedAndRetainsOutbox() {
+        val notebook = kotlinx.coroutines.runBlocking { repo.createNotebook("malformed-success", null) }
+        val transport = SyncJsonTransport { method, path, _, _, _ ->
+            when {
+                method == "POST" && path == "/rest/v1/rpc/sync_capabilities" -> HttpResponse(
+                    200,
+                    JSONArray().put(JSONObject().put("schema_version", SyncConvergence.SCHEMA_VERSION)).toString().toByteArray(),
+                )
+                method == "POST" && path == SyncConvergence.RPC -> HttpResponse(
+                    200,
+                    JSONArray().put(JSONObject().put("applied", true).put("inserted", true).put("conflict", false)).toString().toByteArray(),
+                )
+                else -> HttpResponse(200, "[]".toByteArray())
+            }
+        }
+
+        val failure = runCatching { engine(transport).sync() }.exceptionOrNull()
+
+        assertTrue(failure is SyncCompatibilityException)
+        assertTrue(repo.helper.readableDatabase.rawQuery(
+            "select 1 from outbox where table_name = 'notebooks' and row_id = ?",
+            arrayOf(notebook),
+        ).use { it.moveToFirst() })
+    }
+
+    @Test
+    fun conflictWithoutCurrentRowFailsClosedAndRetainsOutboxWithoutCandidate() {
+        assertMalformedConflictRetainsOutbox(currentRow = null)
+    }
+
+    @Test
+    fun conflictWithNonPositiveVersionFailsClosedAndRetainsOutboxWithoutCandidate() {
+        assertMalformedConflictRetainsOutbox(JSONObject().put("id", "foreign-row").put("sync_version", 0))
+    }
+
+    @Test
+    fun conflictWithMissingVersionFailsClosedAndRetainsOutboxWithoutCandidate() {
+        assertMalformedConflictRetainsOutbox(JSONObject().put("id", "foreign-row"))
+    }
+
+    private fun assertMalformedConflictRetainsOutbox(currentRow: JSONObject?) {
+        val notebook = kotlinx.coroutines.runBlocking { repo.createNotebook("malformed-conflict", null) }
+        val transport = SyncJsonTransport { method, path, _, _, _ ->
+            when {
+                method == "POST" && path == "/rest/v1/rpc/sync_capabilities" -> HttpResponse(
+                    200,
+                    JSONArray().put(JSONObject().put("schema_version", SyncConvergence.SCHEMA_VERSION)).toString().toByteArray(),
+                )
+                method == "POST" && path == SyncConvergence.RPC -> HttpResponse(
+                    200,
+                    JSONArray().put(JSONObject().apply {
+                        put("applied", false).put("inserted", false).put("conflict", true)
+                        currentRow?.let { put("current_row", it) }
+                    }).toString().toByteArray(),
+                )
+                else -> HttpResponse(200, "[]".toByteArray())
+            }
+        }
+
+        val failure = runCatching { engine(transport).sync() }.exceptionOrNull()
+
+        assertTrue(failure is SyncCompatibilityException)
+        val db = repo.helper.readableDatabase
+        assertTrue(db.rawQuery(
+            "select 1 from outbox where table_name = 'notebooks' and row_id = ?",
+            arrayOf(notebook),
+        ).use { it.moveToFirst() })
+        assertFalse(db.rawQuery(
+            "select 1 from ${SyncConvergence.LOCAL_CONFLICTS} where user_id = ? and table_name = 'notebooks' and row_id = ?",
+            arrayOf(USER, notebook),
+        ).use { it.moveToFirst() })
+        assertFalse(db.rawQuery(
+            "select 1 from ${SyncConvergence.CONFLICT_ARCHIVE} where user_id = ? and table_name = 'notebooks' and row_id = ?",
+            arrayOf(USER, notebook),
+        ).use { it.moveToFirst() })
+    }
+
     private fun remoteNotebook(id: String, title: String, version: Long, updatedAt: String = "2026-01-01T00:00:00Z") = JSONObject().apply {
         put("id", id)
         put("user_id", USER)

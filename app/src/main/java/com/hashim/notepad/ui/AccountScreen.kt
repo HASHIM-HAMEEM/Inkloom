@@ -120,7 +120,9 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
         }
     }
 
-    val look = when (accountState) {
+    val look = when {
+        accountState == SyncState.IDLE && conflicts.isNotEmpty() -> SyncLook(AppIcons.CircleAlert, Tone.Warning, "Needs review")
+        else -> when (accountState) {
         SyncState.DISABLED -> SyncLook(AppIcons.CloudOff, Tone.Neutral, "Sync off")
         SyncState.SIGNED_OUT -> SyncLook(AppIcons.Smartphone, Tone.Neutral, "On this device only")
         SyncState.NEEDS_KEY -> SyncLook(AppIcons.Key, Tone.Warning, "Passphrase needed")
@@ -128,20 +130,9 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
         SyncState.SYNCING -> SyncLook(AppIcons.Refresh, Tone.Accent, "Syncing")
         SyncState.ERROR -> SyncLook(AppIcons.CircleAlert, Tone.Danger, "Sync error")
         SyncState.OFFLINE -> SyncLook(AppIcons.WifiOff, Tone.Warning, "Offline")
-    }
-    val headline = when (accountState) {
-        SyncState.DISABLED -> "Sync is not configured in this build"
-        SyncState.SIGNED_OUT -> "Your notes stay on this device"
-        SyncState.NEEDS_KEY -> when (passphraseOnServer) {
-            true -> "Enter the passphrase you chose on your other device"
-            false -> "Choose an encryption passphrase to start syncing"
-            null -> "Checking your account…"
         }
-        SyncState.IDLE -> "Connected"
-        SyncState.SYNCING -> "Syncing your notes…"
-        SyncState.ERROR -> "Sync stopped"
-        SyncState.OFFLINE -> "Offline — changes are queued"
     }
+    val headline = accountSyncHeadline(accountState, passphraseOnServer, conflicts.size, status.pending)
 
     Box(Modifier.fillMaxSize().background(t.bg), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -231,6 +222,7 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                                                 if (passwordVisible) AppIcons.EyeOff else AppIcons.Eye,
                                                 if (passwordVisible) "Hide password" else "Show password",
                                                 onClick = { passwordVisible = !passwordVisible }, size = 36.dp, glyphSize = 18.dp, tint = t.ink3,
+                                                enabled = !busy,
                                             )
                                         },
                                     )
@@ -282,6 +274,7 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                             label = if (passphraseOnServer == true) "Your existing passphrase" else "New encryption passphrase",
                             supportingText = "8 or more characters", leadingIcon = AppIcons.Key,
                             visualTransformation = PasswordVisualTransformation(),
+                            enabled = !busy,
                         )
                         AppButton(
                             "Unlock sync",
@@ -302,7 +295,7 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                         GroupDivider()
                         SettingsRow(
                             "Sync now",
-                            subtitle = if (status.pending > 0) "${status.pending} change${if (status.pending == 1) "" else "s"} waiting" else "Check for changes from other devices",
+                            subtitle = accountSyncActionSubtitle(status),
                             icon = AppIcons.Refresh,
                             enabled = !busy && status.state != SyncState.SYNCING,
                             onClick = { run { if (!sync.syncNow()) sync.requestSync(30_000); null } },
@@ -351,9 +344,9 @@ fun AccountScreen(onBack: () -> Unit, showBack: Boolean = true) {
                                     sync.setAudioCleanupEnabled(true)
                                     "Automatic cleanup enabled after sync. Local recording files remain on this device."
                                 } else {
-                                    val result = sync.cleanupAudioStorage()
-                                    if (!result.complete && result.removedObjects == 0) throw IllegalStateException(result.message ?: "No objects could be safely removed")
-                                    "Removed ${result.removedObjects} old cloud audio segments. Local files kept." + (result.message?.let { " $it" } ?: "")
+                                    val message = audioCleanupOutcomeMessage(sync.cleanupAudioStorage())
+                                    if (!message.complete) throw IllegalStateException(message.text)
+                                    message.text
                                 }
                             }
                         })

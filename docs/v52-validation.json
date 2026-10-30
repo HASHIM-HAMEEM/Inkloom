@@ -1,0 +1,302 @@
+{
+  "date_utc": "2026-10-30T01:53:24.326384+00:00",
+  "version": "0.20.0",
+  "version_code": 52,
+  "artifact": {
+    "file": "Inkloom-0.20.0-Signed.apk",
+    "sha256": "06a8303fcccb8dca3f092e4154b9ed4e52506c820a237100c48969675c278fd5",
+    "bytes": 44087109,
+    "size_mib": 42.04,
+    "version_code": 52,
+    "version_name": "0.20.0",
+    "package": "com.hashim.notepad.standalone",
+    "label": "Inkloom",
+    "abis": [
+      "arm64-v8a"
+    ],
+    "signed": true,
+    "certificate_sha256": "f6d57cfde0e1722a0495dc8744bbead56b725db535748e357b51a6c1999274eb",
+    "same_signer_as_previous_standalone_release": true,
+    "debuggable": false,
+    "cloud_configuration_embedded": true,
+    "client_key_is_public_not_admin": true,
+    "zip_integrity": true,
+    "zip_16kb_alignment": true,
+    "elf_16kb_alignment": true,
+    "elf_libraries": [
+      {
+        "name": "lib/arm64-v8a/libandroidx.graphics.path.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libdigitalink.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libgraphics-core.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libink.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libjpeg.so",
+        "load_segment_alignment": [
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libleptonica.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libpdfium.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libpdfiumandroid.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libpngx.so",
+        "load_segment_alignment": [
+          16384,
+          16384
+        ]
+      },
+      {
+        "name": "lib/arm64-v8a/libtesseract.so",
+        "load_segment_alignment": [
+          16384,
+          16384,
+          16384
+        ]
+      }
+    ],
+    "ocr_models": {
+      "eng": {
+        "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+        "bytes": 4113088
+      },
+      "ara": {
+        "sha256": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729",
+        "bytes": 1432056
+      },
+      "urd": {
+        "sha256": "65af3f6e50a3c3df15d7b405aab5d467e53433207745c8f5be5b8ff1a58a67c8",
+        "bytes": 7994323
+      }
+    },
+    "private_credentials_included": false
+  },
+  "full_host": {
+    "full_host": {
+      "tests": 821,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 8
+    },
+    "completed_passed": 813,
+    "skipped_cases": [
+      "com.hashim.notepad.ui.shots.ReaderPhoneShots.reader_phone_dark",
+      "com.hashim.notepad.ui.shots.ReaderPhoneShots.reader_phone_light",
+      "com.hashim.notepad.ui.shots.ReaderPhoneShots.reader_pair_picker",
+      "com.hashim.notepad.ui.shots.ReaderRtlShots.reader_phone_rtl",
+      "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_sidebar_tablet",
+      "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_tablet_light",
+      "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_split_tablet",
+      "com.hashim.notepad.ui.shots.ReaderTabletShots.reader_tablet_dark"
+    ],
+    "lint": {
+      "Warning": 227
+    }
+  },
+  "native_live_auth": {
+    "package": "com.hashim.notepad.nativeqa",
+    "checks": [
+      {
+        "stage": "01-live-signin-keystore",
+        "pass": true
+      },
+      {
+        "stage": "02-process-restore-refresh-local-signout",
+        "pass": true
+      }
+    ],
+    "overall_pass": true,
+    "credential_logged": false,
+    "production_notes_read": false,
+    "apk_sha256": "f75493d2fdd3782934036cce07663f6d1cde683dcb0408a993ec528d858a8838",
+    "test_apk_sha256": "a7d0aeb1af4e9bd4258ebaedca37757846263064297dc8d2afe922d9229236b0"
+  },
+  "minified_release_ui": {
+    "package": "com.hashim.notepad.standalone",
+    "apk_sha256": "6a71c32b313efd1afb045f2a0891960903860288cd3b26133d382e5acde4d3c2",
+    "title": "CloudFinal52",
+    "checks": [
+      {
+        "name": "Signed minified release installed/updated without removing existing packages",
+        "pass": true,
+        "detail": ""
+      },
+      {
+        "name": "Exact signed standalone APK launched to Library",
+        "pass": true,
+        "detail": ""
+      },
+      {
+        "name": "Synthetic notebook created with its first page",
+        "pass": true,
+        "detail": "CloudFinal52"
+      },
+      {
+        "name": "Page 1 opened in the real native editor with page position",
+        "pass": true,
+        "detail": "CloudFinal52"
+      },
+      {
+        "name": "Save-aware Back returned to persisted notebook in Library",
+        "pass": true,
+        "detail": ""
+      },
+      {
+        "name": "Notebook survived force-stop and relaunch",
+        "pass": true,
+        "detail": "CloudFinal52"
+      },
+      {
+        "name": "No observed fatal/native linkage errors in tested standalone processes",
+        "pass": true,
+        "detail": ""
+      }
+    ],
+    "pids": [
+      "9396",
+      "9954"
+    ],
+    "overall_pass": true,
+    "install_evidence": "native/minified-account/final-install.log plus installed base.apk SHA256 equality",
+    "packages_before": [
+      "package:com.hashim.notepad.nativeqa",
+      "package:com.hashim.notepad.standalone",
+      "package:com.hashim.notepad.nativeqa.test"
+    ],
+    "packages_after": [
+      "package:com.hashim.notepad.nativeqa",
+      "package:com.hashim.notepad.standalone",
+      "package:com.hashim.notepad.nativeqa.test"
+    ]
+  },
+  "minified_emulator_code_equivalence": {
+    "delivery_sha256": "06a8303fcccb8dca3f092e4154b9ed4e52506c820a237100c48969675c278fd5",
+    "emulator_apk_sha256": "6a71c32b313efd1afb045f2a0891960903860288cd3b26133d382e5acde4d3c2",
+    "identical_dex": true,
+    "identical_models_and_arm64_libraries": true,
+    "emulator_only_addition": "x86_64"
+  },
+  "live_two_client_encrypted_engine": {
+    "passed": true,
+    "sessions": 2,
+    "isolated_repositories": 2,
+    "live_backend": true,
+    "exact_synthetic_id_reads_only": true,
+    "cleanup_completed": true,
+    "ephemeral_test_content_key": true,
+    "device_keys_read_or_written": false,
+    "checks": [
+      "encrypted text/ink roundtrip",
+      "server CAS version progression",
+      "failed acknowledgement keeps outbox then retry succeeds",
+      "stale version conflict retained",
+      "explicit keep-local CAS",
+      "identity-bearing ink deletion",
+      "anonymous RPC denied",
+      "forged user_id cannot reassign owner"
+    ]
+  },
+  "live_private_encrypted_storage": {
+    "passed": true,
+    "checks": [
+      "production streaming encryption upload",
+      "download/authenticated decryption exact bytes",
+      "wrong-key verification failure",
+      "anonymous download denial",
+      "foreign UID upload denial",
+      "exact-object cleanup"
+    ]
+  },
+  "release_tool_tests": {
+    "tests": 12,
+    "passed": true
+  },
+  "backend": {
+    "metadata_only": true,
+    "all_15_tables_versioned": true,
+    "rls_and_private_assets_verified": true,
+    "production_migration_applied": false
+  },
+  "qualifications": [
+    "The account existing sync passphrase was not provided/assumed/reset, so its actual key unlock remains unverified. Correct/wrong key behavior has host test coverage.",
+    "Native live auth used source-matching QA app; minified signed UI used x86_64 emulator copy with byte-identical DEX/assets/ARM64 libraries. Delivered ARM64 APK itself was not run on physical ARM64 hardware.",
+    "Eight pre-existing native-PDF screenshot host fixtures skipped. Lint has 227 warnings and no errors.",
+    "No Google provider login, two-user production-data test, Play Store publication, universal device certification, zero-bug guarantee, or prior original-signer update is claimed.",
+    "New feature proposals such as advanced perspective/dewarp OCR and durable synchronized OCR result-history are not represented as completed in this release."
+  ],
+  "git_validation_snapshot": "Before release commit; publication receipt records actual pushed commit separately.",
+  "minified_account_ui": {
+    "overall_pass": true,
+    "checks": [
+      {
+        "name": "Actual minified release account UI signs in and requests existing encryption passphrase",
+        "pass": true
+      },
+      {
+        "name": "Minified release restores signed-in session after process restart without plaintext key reset",
+        "pass": true
+      },
+      {
+        "name": "Minified release UI signs out locally without deleting local notebooks",
+        "pass": true
+      }
+    ],
+    "credentials_logged": false,
+    "existing_sync_key_unlocked": false,
+    "existing_notes_read": false
+  },
+  "drawer_footer_regressions": {
+    "passed": true,
+    "phone_rtl_large_font": true,
+    "compact_landscape": true,
+    "minimum_hit_target_dp": 48
+  }
+}

@@ -81,7 +81,12 @@ fun AppSidebar(
                     ToolCell(AppIcons.PanelLeftOpen, "Expand sidebar", onClick = onToggleCollapsed)
                 },
             )
-        } else Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 14.dp, vertical = 14.dp)) {
+        } else BoxWithConstraints(Modifier.fillMaxSize()) {
+            val compactHeight = maxHeight < 500.dp
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 14.dp)) {
+            // Keep account/settings access outside the scroll region. On short windows the
+            // upper chrome scrolls too; on normal windows only subjects/recents scroll.
+            Column(Modifier.weight(1f).then(if (compactHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
             Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
                 BrandMark(size = 30.dp)
                 Spacer(Modifier.width(10.dp))
@@ -96,7 +101,7 @@ fun AppSidebar(
             Spacer(Modifier.height(16.dp))
             SidebarSection("Workspace")
             SidebarRow(AppIcons.Library, "Library", selected = selectedLibrary && selectedFolderId == ALL_FOLDERS, onClick = { onSelectFolder(ALL_FOLDERS); onNavigate(Screen.Notebooks) })
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Column(if (compactHeight) Modifier else Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(18.dp)); SidebarSection("Subjects")
                 if (LocalLibraryDragState.current?.item != null) {
                     Box(Modifier.librarySubjectDropTarget("sidebar-none", null, "No subject", priority = 100)) {
@@ -116,8 +121,10 @@ fun AppSidebar(
                     recents.forEach { recent -> SidebarRow(null, recent.title, selected = false, onClick = { onOpenRecent(recent) }) }
                 }
             }
+            }
             Hairline(Modifier.padding(vertical = 8.dp))
             SidebarRow(AppIcons.Settings, "Settings", selected = screen == Screen.Settings || screen == Screen.Account, onClick = onSettings)
+            }
         }
     }
 }

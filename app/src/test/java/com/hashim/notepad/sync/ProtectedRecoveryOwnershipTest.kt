@@ -3,6 +3,7 @@ package com.hashim.notepad.sync
 import android.content.Context
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
+import com.hashim.notepad.data.NotePadRepository
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +17,7 @@ import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertEquals
 
 /**
  * Host-side ownership-boundary tests. These use the real Android Context, SharedPreferences,
@@ -39,6 +41,11 @@ class ProtectedRecoveryOwnershipTest {
         protectedPrefs.edit().clear().commit()
         authPrefs.edit().clear().commit()
         syncPrefs.edit().clear().commit()
+        NotePadRepository::class.java.getDeclaredField("instance").apply {
+            isAccessible = true
+            set(null, null)
+        }
+        context.deleteDatabase("notepad.db")
         store = JceProtectedSecretStore(protectedPrefs, ByteArray(32) { (it + 19).toByte() })
     }
 
@@ -176,6 +183,51 @@ class ProtectedRecoveryOwnershipTest {
         val rowsMethod = SyncEngine::class.java.getDeclaredMethod("rowsForOutbox", String::class.java, String::class.java).apply { isAccessible = true }
         val outgoing = rowsMethod.invoke(engine, "stroke_batches", "old-page") as List<*>
         assertTrue("fresh queue must not re-publish quarantined old-owner bytes", outgoing.isEmpty())
+    }
+
+    @Test
+    fun accountTransitionClearsOldOwnerAssetPathBeforeRequeueingLocalBytes() {
+        seedProtectedSession("owner-a")
+        syncPrefs.edit().putString("uid", "owner-a").commit()
+        store.write(ProtectedSecretNames.CONTENT_KEY, byteArrayOf(1, 2, 3, 4))
+        val manager = SyncManager(context, store)
+        val db = manager.repo.helper.writableDatabase
+        db.execSQL(
+            "insert into assets(id,kind,local_path,storage_key,byte_size,sha256,created_at) values (?,?,?,?,?,?,?)",
+            arrayOf<Any>("asset-owner-a", "image", "/tmp/asset-owner-a", "owner-a/asset-owner-a", 3L, "hash", 10L),
+        )
+
+        seedProtectedSession("owner-b")
+        manager.auth.reload()
+        manager.onSignedIn("owner-a")
+
+        assertTrue(db.rawQuery("select 1 from assets where id = 'asset-owner-a' and storage_key is null", null).use { it.moveToFirst() })
+        assertTrue(db.rawQuery("select 1 from outbox where table_name = 'assets' and row_id = 'asset-owner-a'", null).use { it.moveToFirst() })
+    }
+
+    @Test
+    fun accountTransitionClearsOldSyncTimestampPendingHeadlineAndPassphraseState() {
+        seedProtectedSession("owner-a")
+        syncPrefs.edit().putString("uid", "owner-a").putLong("last_sync", 123456789L).commit()
+        store.write(ProtectedSecretNames.CONTENT_KEY, byteArrayOf(1, 2, 3, 4))
+        val manager = SyncManager(context, store)
+        @Suppress("UNCHECKED_CAST")
+        val passphraseState = SyncManager::class.java.getDeclaredField("_passphraseOnServer").apply { isAccessible = true }
+            .get(manager) as kotlinx.coroutines.flow.MutableStateFlow<Any?>
+        passphraseState.value = true
+        kotlinx.coroutines.runBlocking { manager.repo.createNotebook("requeued for owner-b", null) }
+
+        seedProtectedSession("owner-b")
+        manager.auth.reload()
+        manager.onSignedIn("owner-a")
+
+        assertEquals(0L, syncPrefs.getLong("last_sync", -1L))
+        assertEquals(0L, manager.status.value.lastSyncAt)
+        assertTrue(manager.status.value.pending > 0)
+        assertEquals("Ready to sync", com.hashim.notepad.ui.accountSyncHeadline(
+            SyncState.IDLE, manager.passphraseOnServer.value, conflictCount = 0, pending = manager.status.value.pending,
+        ))
+        assertNull("passphrase existence must be re-queried for the new owner", manager.passphraseOnServer.value)
     }
 
     @Test

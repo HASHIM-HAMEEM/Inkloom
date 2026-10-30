@@ -1,5 +1,8 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.net.URI
+import java.util.Base64
+import groovy.json.JsonSlurper
 
 val releaseSigningPropertiesFile = System.getenv("NOTEPAD_RELEASE_SIGNING_PROPERTIES")
     ?.takeIf { it.isNotBlank() }
@@ -22,6 +25,119 @@ val releaseStoreFile = releaseStoreFilePath?.let { rootProject.file(it) }
 val ownerReleaseSigningAvailable = releaseStoreFile?.isFile == true &&
     !releaseStorePassword.isNullOrBlank() && !releaseKeyAlias.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()
 
+val standaloneV1SigningPropertiesFile = System.getenv("INKLOOM_STANDALONE_V1_SIGNING_PROPERTIES")
+    ?.takeIf { it.isNotBlank() }
+    ?.let(::file)
+    ?: rootProject.file("standalone-v1-keystore.properties")
+val standaloneV1SigningProperties = Properties().apply {
+    if (standaloneV1SigningPropertiesFile.isFile) {
+        FileInputStream(standaloneV1SigningPropertiesFile).use(::load)
+    }
+}
+fun standaloneV1SigningValue(property: String, environment: String): String? =
+    System.getenv(environment)?.takeIf { it.isNotBlank() }
+        ?: standaloneV1SigningProperties.getProperty(property)?.takeIf { it.isNotBlank() }
+
+val standaloneV1StoreFilePath = standaloneV1SigningValue("storeFile", "INKLOOM_STANDALONE_V1_STORE_FILE")
+val standaloneV1StorePassword = standaloneV1SigningValue("storePassword", "INKLOOM_STANDALONE_V1_STORE_PASSWORD")
+val standaloneV1KeyAlias = standaloneV1SigningValue("keyAlias", "INKLOOM_STANDALONE_V1_KEY_ALIAS")
+val standaloneV1KeyPassword = standaloneV1SigningValue("keyPassword", "INKLOOM_STANDALONE_V1_KEY_PASSWORD")
+val standaloneV1StoreFile = standaloneV1StoreFilePath?.let { rootProject.file(it) }
+val standaloneV1SigningAvailable = standaloneV1StoreFile?.isFile == true &&
+    !standaloneV1StorePassword.isNullOrBlank() && !standaloneV1KeyAlias.isNullOrBlank() &&
+    !standaloneV1KeyPassword.isNullOrBlank()
+
+val appConfigProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+}
+fun configuredValue(property: String, environment: String): String? =
+    System.getenv(environment)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: appConfigProperties.getProperty(property)?.trim()?.takeIf { it.isNotEmpty() }
+
+fun gradleStringLiteral(value: String): String =
+    "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+
+fun decodeJwtPayload(key: String): Map<*, *>? {
+    val segments = key.split('.')
+    if (segments.size != 3 || segments.any { it.isEmpty() }) return null
+    val payloadSegment = segments[1]
+    if (!payloadSegment.matches(Regex("[A-Za-z0-9_-]+")) || payloadSegment.length % 4 == 1) return null
+    return runCatching {
+        val padding = "=".repeat((4 - payloadSegment.length % 4) % 4)
+        val decoded = Base64.getUrlDecoder().decode(payloadSegment + padding)
+        (JsonSlurper().parseText(decoded.toString(Charsets.UTF_8)) as? Map<*, *>)
+            ?: error("JWT payload is not a JSON object")
+    }.getOrNull()
+}
+
+fun projectRef(host: String?): String? {
+    val normalized = host?.lowercase() ?: return null
+    val suffix = ".supabase.co"
+    if (!normalized.endsWith(suffix)) return null
+    val ref = normalized.removeSuffix(suffix)
+    return ref.takeIf { it.isNotBlank() && !it.contains('.') }
+}
+
+fun validateCloudConfig(url: String?, key: String?): Pair<String, String> {
+    require(!url.isNullOrBlank()) { "SUPABASE_URL is missing" }
+    val parsed = requireNotNull(runCatching { URI(url) }.getOrNull()) {
+        "SUPABASE_URL must be a valid URI"
+    }
+    require(parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()) {
+        "SUPABASE_URL must be an HTTPS URL with a host"
+    }
+    require(parsed.userInfo == null && parsed.query == null && parsed.fragment == null) {
+        "SUPABASE_URL must not contain credentials, query parameters, or fragments"
+    }
+    require(parsed.host !in setOf("localhost", "127.0.0.1", "::1")) {
+        "SUPABASE_URL must not target a local host"
+    }
+    require(!key.isNullOrBlank()) { "SUPABASE_ANON_KEY is missing" }
+    require(key != "anonPublic") { "placeholder anonPublic is not a public client key" }
+    require(!key.contains("service_role", ignoreCase = true) && !key.startsWith("sb_secret_")) {
+        "admin or secret Supabase credentials are forbidden in the Android client"
+    }
+    if (key.startsWith("sb_publishable_")) {
+        require(key.matches(Regex("sb_publishable_[A-Za-z0-9_-]+"))) {
+            "SUPABASE_ANON_KEY has an invalid sb_publishable_ format"
+        }
+        return url to key
+    }
+    require(key.startsWith("eyJ")) {
+        "SUPABASE_ANON_KEY must be a legacy anon JWT or sb_publishable_ key"
+    }
+    val payload = requireNotNull(decodeJwtPayload(key)) {
+        "SUPABASE_ANON_KEY must contain a valid base64url JSON JWT payload"
+    }
+    require(payload["role"] == "anon") {
+        "legacy public JWT role must be exactly anon"
+    }
+    val ref = payload["ref"]
+    require(ref == null || (ref is String && ref == projectRef(parsed.host))) {
+        "legacy public JWT ref does not match the Supabase project URL"
+    }
+    val issuer = payload["iss"]
+    val acceptedIssuers = setOf("supabase", "${url.trimEnd('/')}/auth/v1")
+    require(issuer == null || (issuer is String && issuer in acceptedIssuers)) {
+        "legacy public JWT issuer is not an accepted Supabase issuer"
+    }
+    val expiry = payload["exp"]
+    if (expiry != null) {
+        require(expiry is Number && expiry.toDouble().isFinite() &&
+            expiry.toDouble() > System.currentTimeMillis() / 1000.0) {
+            "legacy public JWT expiry is malformed or expired"
+        }
+    }
+    return url to key
+}
+
+val cloudConfig = runCatching {
+    validateCloudConfig(
+        configuredValue("supabase.url", "SUPABASE_URL"),
+        configuredValue("supabase.anonKey", "SUPABASE_ANON_KEY"),
+    )
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -33,29 +149,34 @@ android {
     testBuildType = "nativeQa"
 
     defaultConfig {
-        val props = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
-        fun cfg(key: String, env: String) = (props.getProperty(key) ?: System.getenv(env) ?: "").replace("\"", "")
-        buildConfigField("String", "SUPABASE_URL", "\"${cfg("supabase.url", "SUPABASE_URL")}\"")
-        val anonKey = cfg("supabase.anonKey", "SUPABASE_ANON_KEY").ifEmpty { cfg("supabase.anonKey", "anonPublic") }
-        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$anonKey\"")
+        buildConfigField("String", "SUPABASE_URL", gradleStringLiteral(configuredValue("supabase.url", "SUPABASE_URL").orEmpty()))
+        buildConfigField("String", "SUPABASE_ANON_KEY", gradleStringLiteral(configuredValue("supabase.anonKey", "SUPABASE_ANON_KEY").orEmpty()))
         applicationId = "com.hashim.notepad"
         minSdk = 29
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 50
-        versionName = "0.19.0"
+        versionCode = 52
+        versionName = "0.20.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {
-        if (ownerReleaseSigningAvailable) {
-            create("ownerRelease") {
-                storeFile = releaseStoreFile
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
-            }
+    if (ownerReleaseSigningAvailable) {
+        create("ownerRelease") {
+            storeFile = releaseStoreFile
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
         }
+    }
+    if (standaloneV1SigningAvailable) {
+        create("standaloneV1Release") {
+            storeFile = standaloneV1StoreFile
+            storePassword = standaloneV1StorePassword
+            keyAlias = standaloneV1KeyAlias // gitleaks:allow -- variable reference, not a credential value
+            keyPassword = standaloneV1KeyPassword
+        }
+    }
     }
 
     buildTypes {
@@ -98,6 +219,22 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
+        create("cloudRelease") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            applicationIdSuffix = ".standalone"
+            resValue("string", "app_name", "Inkloom")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            matchingFallbacks += listOf("release")
+            ndk { abiFilters += listOf("arm64-v8a") }
+            val (cloudUrl, cloudKey) = cloudConfig.getOrElse { "" to "" }
+            buildConfigField("String", "SUPABASE_URL", gradleStringLiteral(cloudUrl))
+            buildConfigField("String", "SUPABASE_ANON_KEY", gradleStringLiteral(cloudKey))
+            if (standaloneV1SigningAvailable) {
+                signingConfig = signingConfigs.getByName("standaloneV1Release")
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -117,6 +254,20 @@ android {
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
                 it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
                 it.maxHeapSize = "3g"
+            }
+        }
+    }
+}
+
+// Do not let a direct cloudRelease invocation silently create an unsigned or misconfigured APK.
+tasks.configureEach {
+    if (name in setOf("assembleCloudRelease", "bundleCloudRelease", "packageCloudRelease", "signCloudRelease")) {
+        doFirst {
+            check(cloudConfig.isSuccess) {
+                "cloudRelease requires a valid SUPABASE_URL and public SUPABASE_ANON_KEY; no fallback is permitted"
+            }
+            check(standaloneV1SigningAvailable) {
+                "cloudRelease requires the existing standalone-v1 keystore via INKLOOM_STANDALONE_V1_*; no replacement key is created"
             }
         }
     }

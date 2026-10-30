@@ -19,3 +19,6 @@ keystore.properties
 *.key
 PRIVATE-*
 signing-private/
+standalone-v1-keystore.properties
+__pycache__/
+*.py[cod]

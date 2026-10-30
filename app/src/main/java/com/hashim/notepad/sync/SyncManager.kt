@@ -99,8 +99,15 @@ class SyncManager internal constructor(
         val session = auth.session.value ?: return@withContext null
         runCatching {
             val token = auth.token()
-            JSONArray(SupabaseHttp.json("GET", "/rest/v1/device_keys?user_id=eq.${session.userId}&kdf_salt=not.is.null&select=device_id&limit=1", token).orThrow().text).length() > 0
-        }.getOrNull().also { _passphraseOnServer.value = it }
+            val fence = auth.currentFence()
+            val result = JSONArray(SupabaseHttp.json("GET", "/rest/v1/device_keys?user_id=eq.${fence.userId}&kdf_salt=not.is.null&select=device_id&limit=1", token).orThrow().text).length() > 0
+            auth.requireCurrent(fence)
+            result
+        }.getOrNull().also { result ->
+            // A response for an account that was replaced while the request was in flight must
+            // never repopulate the next owner's UI state.
+            if (result != null && auth.session.value?.userId == session.userId) _passphraseOnServer.value = result
+        }
     }
 
     init {
@@ -228,6 +235,7 @@ class SyncManager internal constructor(
     internal fun onSignedIn(previousUid: String?) {
         val uid = auth.session.value?.userId
         if (uid != previousUid || uid != prefs.getString("uid", null)) {
+            _passphraseOnServer.value = null
             auth.withSyncWriteOwnership {
                 check(auth.session.value?.userId == uid) { "Account changed during ownership reconciliation" }
                 val db = repo.helper.writableDatabase
@@ -235,6 +243,11 @@ class SyncManager internal constructor(
                 try {
                     // Preserve bytes, but make them ineligible before changing the durable owner.
                     db.execSQL("update stroke_delete_tombstones set quarantined = 1")
+                    // Object-storage keys are owner-scoped. Local notes intentionally remain
+                    // available for re-upload under the new account, but retaining an old
+                    // account's storage_key would publish the new owner's manifest against the
+                    // old owner's object path (and can make a later pull read the wrong object).
+                    db.execSQL("update assets set storage_key = null where storage_key is not null")
                     engine.resetWatermarks(uid)
                     db.execSQL("delete from outbox")
                     for (t in SyncEngine.TABLES) db.execSQL(
@@ -249,7 +262,7 @@ class SyncManager internal constructor(
                 // Mark completion last. A failure/crash before this commit leaves the old UID,
                 // so startup repeats the idempotent quarantine and refuses the previous key.
                 secrets.delete(ProtectedSecretNames.CONTENT_KEY)
-                check(prefs.edit().remove("key").putString("uid", uid).commit())
+                check(prefs.edit().remove("key").putString("uid", uid).putLong("last_sync", 0L).commit())
             }
         }
         _audioCleanupEnabled.value = prefs.getBoolean(audioCleanupPreferenceKey(), false)
@@ -262,6 +275,7 @@ class SyncManager internal constructor(
     suspend fun signOut() = withContext(Dispatchers.IO) {
         mutex.withLock {
             auth.signOut()
+            _passphraseOnServer.value = null
             auth.withSyncWriteOwnership {
                 secrets.delete(ProtectedSecretNames.CONTENT_KEY)
                 check(prefs.edit().remove("key").commit())
@@ -281,6 +295,10 @@ class SyncManager internal constructor(
         check(session.userId == prefs.getString("uid", null)) { "Finish account ownership recovery before unlocking sync" }
         require(passphrase.length >= 8) { "Passphrase must be at least 8 characters" }
         val token = auth.token()
+        // token() may refresh the session. Capture the resulting owner/token generation and
+        // refuse to publish a key derived for this account after a concurrent transition.
+        val fence = auth.currentFence()
+        check(fence.userId == session.userId) { "Account changed while preparing sync unlock" }
         val existing = JSONArray(SupabaseHttp.json("GET", "/rest/v1/device_keys?user_id=eq.${session.userId}&kdf_salt=not.is.null&select=kdf_salt,key_check&limit=1", token).orThrow().text)
         val salt: ByteArray
         val k: ByteArray
@@ -296,8 +314,10 @@ class SyncManager internal constructor(
         val row = JSONObject().put("device_id", deviceIdFor(session.userId)).put("user_id", session.userId).put("name", android.os.Build.MODEL ?: "Android")
             .put("public_key", SyncEngine.hex(ByteArray(0))).put("kdf_salt", SyncEngine.hex(salt)).put("key_check", SyncEngine.hex(Crypto.keyCheck(k)))
             .put("last_seen_at", SyncEngine.iso(System.currentTimeMillis()))
+        auth.requireCurrent(fence)
         SupabaseHttp.json("POST", "/rest/v1/device_keys?on_conflict=device_id", token, JSONArray().put(row).toString(), mapOf("Prefer" to "resolution=merge-duplicates,return=minimal")).orThrow()
         auth.withSyncWriteOwnership {
+            auth.requireCurrent(fence)
             secrets.write(ProtectedSecretNames.CONTENT_KEY, k)
             check(prefs.edit().remove("key").commit()) { "Could not remove legacy content key" }
         }
