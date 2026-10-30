@@ -28,6 +28,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Release script regression tests
+        run: |
+          bash -n tools/release-check.sh
+          python3 -m unittest tools/test_release_config.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
